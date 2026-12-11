@@ -1,0 +1,21 @@
+[package]
+name = "modbust-cli"
+description = "Command line MODBUS master for testing slaves"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "modbust"
+path = "src/main.rs"
+
+[dependencies]
+modbust-core.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "time"] }
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+modbust-sim.workspace = true

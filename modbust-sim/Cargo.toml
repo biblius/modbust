@@ -1,0 +1,15 @@
+[package]
+name = "modbust-sim"
+description = "Minimal MODBUS/TCP slave simulator for exercising modbust without hardware"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "modbust-sim"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true

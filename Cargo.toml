@@ -1,0 +1,38 @@
+[workspace]
+resolver = "3"
+members = [
+  "libmodbus-sys",
+  "modbust-core",
+  "modbust-cli",
+  "modbust-gui",
+  "modbust-sim",
+]
+default-members = ["modbust-cli", "modbust-gui"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+license = "LGPL-2.1-or-later"
+
+[workspace.dependencies]
+libmodbus-sys = { path = "libmodbus-sys" }
+modbust-core = { path = "modbust-core" }
+modbust-sim = { path = "modbust-sim" }
+
+anyhow = "1.0.105"
+cc = "1.14.0"
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
+clap = { version = "4.6.10", features = ["derive", "env"] }
+dirs = "7.0.0"
+iced = { version = "0.14.0", features = ["tokio", "advanced"] }
+sqlx = { version = "0.9.1", default-features = false, features = [
+  "runtime-tokio",
+  "sqlite",
+  "migrate",
+  "macros",
+] }
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["sync"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

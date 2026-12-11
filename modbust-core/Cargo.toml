@@ -1,0 +1,19 @@
+[package]
+name = "modbust-core"
+description = "Core library for the modbust MODBUS master test tool"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+libmodbus-sys.workspace = true
+dirs.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+modbust-sim.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
