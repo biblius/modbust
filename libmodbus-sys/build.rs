@@ -91,17 +91,30 @@ fn build_vendored(target_os: &str, target_env: &str) -> Vec<PathBuf> {
         build.flag("-include").flag(config_h.display().to_string());
     }
 
+    let patched_dir = out_dir.join("patched");
+    fs::create_dir_all(&patched_dir).expect("failed to create patched source dir");
+    let mut socket_checks = 0;
     for source in SOURCES {
-        build.file(vendor.join(source));
+        let (patched, checks) = lift_socket_limit(&vendor.join(source), &patched_dir);
+        socket_checks += checks;
+        build.file(patched);
     }
+    assert!(
+        socket_checks > 0,
+        "libmodbus no longer compares sockets against FD_SETSIZE; \
+         drop lift_socket_limit from build.rs"
+    );
 
     if target_os == "windows" {
+        build.define("MODBUST_SOCKET_LIMIT", "0x7fffffff");
         build.define("_CRT_SECURE_NO_WARNINGS", None);
         if target_env == "msvc" {
             // MODBUS_API expands to dllimport unless DLLBUILD is set, which would
             // break linking the static archive.
             build.define("DLLBUILD", None);
         }
+    } else {
+        build.define("MODBUST_SOCKET_LIMIT", "FD_SETSIZE");
     }
 
     build.compile("modbus");
@@ -119,6 +132,24 @@ fn build_vendored(target_os: &str, target_env: &str) -> Vec<PathBuf> {
     println!("cargo:include={}", include.display());
 
     vec![generated, vendor]
+}
+
+/// libmodbus drops every socket whose value is `FD_SETSIZE` or more. On Unix
+/// that keeps descriptors inside the `fd_set` bitmap, but a Windows socket is a
+/// handle with an arbitrary value (usually far above the default of 64) and its
+/// `fd_set` is a list of handles, so there the check rejects every socket and no
+/// connection is ever made. Writes a copy of `source` into `dir` that compares
+/// against `MODBUST_SOCKET_LIMIT` instead, returning it and the number of checks
+/// replaced.
+fn lift_socket_limit(source: &Path, dir: &Path) -> (PathBuf, usize) {
+    const CHECK: &str = ">= FD_SETSIZE";
+    let text = fs::read_to_string(source)
+        .unwrap_or_else(|error| panic!("cannot read {}: {error}", source.display()));
+    let checks = text.matches(CHECK).count();
+    let patched = dir.join(source.file_name().expect("source has a file name"));
+    fs::write(&patched, text.replace(CHECK, ">= MODBUST_SOCKET_LIMIT"))
+        .unwrap_or_else(|error| panic!("cannot write {}: {error}", patched.display()));
+    (patched, checks)
 }
 
 fn write_version_header(dir: &Path, (major, minor, micro): Version) {

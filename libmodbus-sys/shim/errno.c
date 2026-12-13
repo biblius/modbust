@@ -15,7 +15,29 @@
 #endif
 #endif
 
-int modbust_errno(void) { return errno; }
+/*
+ * Winsock calls report through WSAGetLastError() and leave errno untouched, and
+ * libmodbus passes their failures on as they are. errno is cleared before each
+ * call, so a zero errno after a failure means the socket layer failed.
+ */
+int modbust_errno(void)
+{
+#if defined(_WIN32)
+    if (errno == 0) {
+        int code = WSAGetLastError();
+        return code == WSAETIMEDOUT ? ETIMEDOUT : code;
+    }
+#endif
+    return errno;
+}
+
+void modbust_clear_error(void)
+{
+    errno = 0;
+#if defined(_WIN32)
+    WSASetLastError(0);
+#endif
+}
 
 int modbust_etimedout(void) { return ETIMEDOUT; }
 

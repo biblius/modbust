@@ -134,15 +134,13 @@ impl TcpTransport {
         &self.params
     }
 
-    fn ensure_connected(&self) -> Result<(), TransportError> {
-        if self.connected {
-            Ok(())
-        } else {
-            Err(TransportError::NotConnected)
+    /// Checks the link is up, resets the error state a failure will be read
+    /// from, and addresses the transaction to `unit_id`.
+    fn begin_transaction(&mut self, unit_id: u8) -> Result<(), TransportError> {
+        if !self.connected {
+            return Err(TransportError::NotConnected);
         }
-    }
-
-    fn select_unit(&mut self, unit_id: u8) -> Result<(), TransportError> {
+        clear_error();
         // SAFETY: live context; any u8 is accepted with MODBUS_QUIRK_MAX_SLAVE.
         check(unsafe { ffi::modbus_set_slave(self.ctx.as_ptr(), c_int::from(unit_id)) })
     }
@@ -182,8 +180,7 @@ impl TcpTransport {
         address: u16,
         quantity: u16,
     ) -> Result<Vec<T>, TransportError> {
-        self.ensure_connected()?;
-        self.select_unit(unit_id)?;
+        self.begin_transaction(unit_id)?;
 
         let mut buffer = vec![T::default(); usize::from(quantity)];
         // SAFETY: live context; `buffer` holds `quantity` items, which is the
@@ -233,6 +230,7 @@ impl Transport for TcpTransport {
         if self.connected {
             return Ok(());
         }
+        clear_error();
         // SAFETY: live context.
         let rc = unsafe { ffi::modbus_connect(self.ctx.as_ptr()) };
         if rc < 0 {
@@ -301,8 +299,7 @@ impl Transport for TcpTransport {
         address: u16,
         value: bool,
     ) -> Result<(), TransportError> {
-        self.ensure_connected()?;
-        self.select_unit(unit_id)?;
+        self.begin_transaction(unit_id)?;
 
         // SAFETY: live context. libmodbus compares the slave's echo of the
         // address and state with the request and fails when they differ.
@@ -322,8 +319,7 @@ impl Transport for TcpTransport {
         address: u16,
         value: u16,
     ) -> Result<(), TransportError> {
-        self.ensure_connected()?;
-        self.select_unit(unit_id)?;
+        self.begin_transaction(unit_id)?;
 
         // SAFETY: live context. libmodbus compares the slave's echo of the
         // address and value with the request and fails when they differ.
@@ -342,8 +338,7 @@ impl Transport for TcpTransport {
         address: u16,
         values: &[bool],
     ) -> Result<(), TransportError> {
-        self.ensure_connected()?;
-        self.select_unit(unit_id)?;
+        self.begin_transaction(unit_id)?;
 
         // libmodbus takes one byte per coil.
         let bits: Vec<u8> = values.iter().map(|&on| u8::from(on)).collect();
@@ -379,8 +374,7 @@ impl Transport for TcpTransport {
         read_address: u16,
         read_quantity: u16,
     ) -> Result<Vec<u16>, TransportError> {
-        self.ensure_connected()?;
-        self.select_unit(unit_id)?;
+        self.begin_transaction(unit_id)?;
 
         let mut buffer = vec![0u16; usize::from(read_quantity)];
         // SAFETY: live context; `values` holds `values.len()` registers to send
@@ -415,8 +409,7 @@ impl Transport for TcpTransport {
         address: u16,
         values: &[u16],
     ) -> Result<(), TransportError> {
-        self.ensure_connected()?;
-        self.select_unit(unit_id)?;
+        self.begin_transaction(unit_id)?;
 
         // SAFETY: live context and a buffer of exactly `values.len()` registers.
         // libmodbus compares the slave's echo of the address and quantity with
@@ -455,12 +448,30 @@ fn check(rc: c_int) -> Result<(), TransportError> {
     if rc < 0 { Err(last_error()) } else { Ok(()) }
 }
 
+fn clear_error() {
+    // SAFETY: resets the calling thread's error state.
+    unsafe { ffi::modbust_clear_error() }
+}
+
 fn last_error_message() -> String {
     // SAFETY: reads the calling thread's errno.
     strerror(unsafe { ffi::modbust_errno() })
 }
 
+/// Error codes Winsock reports, which libmodbus' strerror does not know.
+#[cfg(windows)]
+const WINSOCK_ERRORS: std::ops::Range<c_int> = 10_000..12_000;
+
 fn strerror(code: c_int) -> String {
+    #[cfg(windows)]
+    if WINSOCK_ERRORS.contains(&code) {
+        let message = std::io::Error::from_raw_os_error(code).to_string();
+        // Display appends " (os error N)"; callers add the code where they want it.
+        return match message.rsplit_once(" (os error ") {
+            Some((text, _)) => text.to_owned(),
+            None => message,
+        };
+    }
     // SAFETY: modbus_strerror returns a pointer to a static or thread-local
     // NUL-terminated string that stays valid until the next call on this thread.
     unsafe { CStr::from_ptr(ffi::modbus_strerror(code)) }

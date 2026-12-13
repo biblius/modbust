@@ -160,8 +160,12 @@ unsafe extern "C" {
 
 // Helpers from `shim/errno.c`, compiled against the same C runtime as libmodbus.
 unsafe extern "C" {
-    /// Current value of the C runtime's `errno`.
+    /// Error code of the last failed libmodbus call: the C runtime's `errno`, or
+    /// on Windows the Winsock error when the socket layer failed. Only meaningful
+    /// when [`modbust_clear_error`] ran before that call.
     pub fn modbust_errno() -> c_int;
+    /// Resets the error state [`modbust_errno`] reads.
+    pub fn modbust_clear_error();
     /// Value of `ETIMEDOUT` as libmodbus sees it on this platform.
     pub fn modbust_etimedout() -> c_int;
     /// Non-zero when `code` means the socket is gone and must be reopened.
