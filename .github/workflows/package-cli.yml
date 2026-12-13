@@ -1,0 +1,64 @@
+name: Package CLI
+
+# Command line tool only, for Linux and macOS. Run it by hand from the Actions
+# tab, or push a version tag to also attach the archives to the release.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  package:
+    name: Package CLI (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x86_64
+          - os: ubuntu-24.04-arm
+            target: linux-aarch64
+          - os: macos-latest
+            target: macos-aarch64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --release -p modbust-cli
+
+      - name: Smoke test
+        run: target/release/modbust --help
+
+      - name: Package
+        run: |
+          version="${GITHUB_REF_NAME//\//-}"
+          name="modbust-cli-${version}-${{ matrix.target }}"
+          mkdir "$name"
+          cp target/release/modbust LICENSE "$name"/
+          tar czf "$name.tar.gz" "$name"
+          echo "ARCHIVE=$name.tar.gz" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: modbust-cli-${{ matrix.target }}
+          path: ${{ env.ARCHIVE }}
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v3
+        with:
+          files: ${{ env.ARCHIVE }}
