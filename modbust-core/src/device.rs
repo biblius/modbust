@@ -1,11 +1,14 @@
 //! Saved connection profiles.
 
+use crate::transport::{TcpParams, TransportError};
 use std::fmt;
 
-use crate::transport::{TcpParams, TransportError};
-
 pub const MAX_NAME_LEN: usize = 64;
-pub const DEFAULT_UNIT_ID: u8 = 1;
+/// Unit identifier for a MODBUS/TCP server addressed by IP.
+///
+/// The TCP Messaging Guide requires `0xFF` here. A serial slave address belongs
+/// in this field only when the peer is a gateway.
+pub const DEFAULT_UNIT_ID: u8 = 0xFF;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DeviceId(pub i64);
@@ -20,9 +23,10 @@ impl fmt::Display for DeviceId {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Device {
     pub id: DeviceId,
+    /// User configured slave name.
     pub name: String,
     pub connection: TcpParams,
-    /// Default unit identifier (slave address) for requests.
+    /// Unit identifier sent in the MBAP header of every request.
     pub unit_id: u8,
 }
 

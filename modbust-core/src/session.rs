@@ -5,30 +5,27 @@
 //! futures are executor agnostic: they can be awaited from tokio, from iced's
 //! runtime or from anything else.
 
-use std::sync::Arc;
-use std::thread;
-use std::time::{Duration, Instant};
-
-use tokio::sync::{mpsc, oneshot};
-
 use crate::function::{Request, Response};
 use crate::transport::{TcpParams, TcpTransport, Transport, TransportError};
 use crate::{Error, Result};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, oneshot};
 
 /// Outcome of a successful transaction.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Exchange {
+    /// Decoded MODBUS response.
     pub response: Response,
     /// Time from handing the request to the transport until the response was decoded.
     pub round_trip: Duration,
 }
 
-enum Command {
-    Execute {
-        unit_id: u8,
-        request: Request,
-        reply: oneshot::Sender<Result<Exchange, TransportError>>,
-    },
+struct Command {
+    unit_id: u8,
+    request: Request,
+    reply: oneshot::Sender<Result<Exchange, TransportError>>,
 }
 
 /// Handle to a connected slave. Cloning yields another handle to the same link.
@@ -108,7 +105,7 @@ impl Session {
     pub async fn execute(&self, unit_id: u8, request: impl Into<Request>) -> Result<Exchange> {
         let (reply, response) = oneshot::channel();
         self.commands
-            .send(Command::Execute {
+            .send(Command {
                 unit_id,
                 request: request.into(),
                 reply,
@@ -120,29 +117,23 @@ impl Session {
 
 fn run(transport: &mut dyn Transport, mut inbox: mpsc::UnboundedReceiver<Command>) {
     while let Some(command) = inbox.blocking_recv() {
-        match command {
-            Command::Execute {
-                unit_id,
-                request,
-                reply,
-            } => {
-                let started = Instant::now();
-                let result = request
-                    .execute(transport, unit_id)
-                    .map(|response| Exchange {
-                        response,
-                        round_trip: started.elapsed(),
-                    });
-                if let Err(error) = &result {
-                    tracing::debug!(%request, %error, "transaction failed");
-                }
-                let _ = reply.send(result);
-            }
+        let started = Instant::now();
+        let result = command
+            .request
+            .execute(transport, command.unit_id)
+            .map(|response| Exchange {
+                response,
+                round_trip: started.elapsed(),
+            });
+        if let Err(error) = &result {
+            tracing::debug!(request = %command.request, %error, "transaction failed");
         }
+        let _ = command.reply.send(result);
         if !transport.is_connected() {
             break;
         }
     }
+
     transport.disconnect();
 }
 

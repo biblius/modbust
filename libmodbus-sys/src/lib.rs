@@ -5,11 +5,16 @@
 #![allow(non_camel_case_types)]
 
 use std::ffi::{c_char, c_int, c_uint};
+use std::marker::{PhantomData, PhantomPinned};
 
 /// Opaque libmodbus context.
+///
+/// The layout lives in libmodbus' private headers. Callers only ever hold a
+/// `*mut modbus_t`. The marker keeps the type `!Send`, `!Sync`, and `!Unpin`.
 #[repr(C)]
 pub struct modbus_t {
-    _private: [u8; 0],
+    _data: (),
+    _marker: PhantomData<(*mut u8, PhantomPinned)>,
 }
 
 pub type modbus_error_recovery_mode = c_uint;
@@ -161,13 +166,15 @@ unsafe extern "C" {
 // Helpers from `shim/errno.c`, compiled against the same C runtime as libmodbus.
 unsafe extern "C" {
     /// Error code of the last failed libmodbus call: the C runtime's `errno`, or
-    /// on Windows the Winsock error when the socket layer failed. Only meaningful
-    /// when [`modbust_clear_error`] ran before that call.
+    /// on Windows the Winsock error when the socket layer failed. Only meaningful when [`modbust_clear_error`] ran before that call.
     pub fn modbust_errno() -> c_int;
+
     /// Resets the error state [`modbust_errno`] reads.
     pub fn modbust_clear_error();
+
     /// Value of `ETIMEDOUT` as libmodbus sees it on this platform.
     pub fn modbust_etimedout() -> c_int;
+
     /// Non-zero when `code` means the socket is gone and must be reopened.
     pub fn modbust_is_link_error(code: c_int) -> c_int;
 }

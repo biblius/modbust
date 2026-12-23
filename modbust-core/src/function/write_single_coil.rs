@@ -19,6 +19,7 @@ pub struct WriteSingleCoil {
 
 impl WriteSingleCoil {
     pub const FUNCTION_CODE: u8 = 0x05;
+
     /// A write always covers exactly one coil.
     pub const QUANTITY: u16 = 1;
 

@@ -1,6 +1,6 @@
 //! Function code 0x02, Read Discrete Inputs.
 
-use super::{BitValues, RequestError, check_range};
+use super::{Bits, RequestError, check_range};
 use crate::transport::{Transport, TransportError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -11,6 +11,7 @@ pub struct ReadDiscreteInputs {
 
 impl ReadDiscreteInputs {
     pub const FUNCTION_CODE: u8 = 0x02;
+
     /// Protocol limit for discrete inputs per request.
     pub const MAX_QUANTITY: u16 = 2000;
 
@@ -40,9 +41,9 @@ impl ReadDiscreteInputs {
         &self,
         transport: &mut dyn Transport,
         unit_id: u8,
-    ) -> Result<BitValues, TransportError> {
+    ) -> Result<Bits, TransportError> {
         let values = transport.read_discrete_inputs(unit_id, self.start, self.quantity)?;
-        BitValues::from_response(self.start, self.quantity, values)
+        Bits::from_response(self.start, self.quantity, values)
     }
 }
 

@@ -1,6 +1,6 @@
 //! Function code 0x01, Read Coils.
 
-use super::{BitValues, RequestError, check_range};
+use super::{Bits, RequestError, check_range};
 use crate::transport::{Transport, TransportError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -40,9 +40,9 @@ impl ReadCoils {
         &self,
         transport: &mut dyn Transport,
         unit_id: u8,
-    ) -> Result<BitValues, TransportError> {
+    ) -> Result<Bits, TransportError> {
         let values = transport.read_coils(unit_id, self.start, self.quantity)?;
-        BitValues::from_response(self.start, self.quantity, values)
+        Bits::from_response(self.start, self.quantity, values)
     }
 }
 

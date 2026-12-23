@@ -909,3 +909,31 @@ async fn the_pdu_shown_for_a_request_is_the_pdu_on_the_wire() {
         assert_eq!(pdu, request.pdu(), "{request}");
     }
 }
+
+#[tokio::test]
+async fn tcp_unit_identifier_defaults_to_ff_on_the_wire() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let slave = thread::spawn(move || capture_requests(listener, 1));
+
+    let session = Session::connect_tcp(
+        TcpParams::new("127.0.0.1", port).with_response_timeout(Duration::from_millis(300)),
+    )
+    .await
+    .unwrap();
+    let result = session
+        .execute(
+            modbust_core::device::DEFAULT_UNIT_ID,
+            ReadHoldingRegisters::new(0, 1).unwrap(),
+        )
+        .await;
+    assert!(matches!(
+        result,
+        Err(Error::Transport(TransportError::Exception(
+            ModbusException::ServerDeviceFailure
+        )))
+    ));
+
+    let seen = slave.join().unwrap();
+    assert_eq!(seen[0].1, 0xFF);
+}

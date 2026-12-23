@@ -167,7 +167,7 @@ fn reads_coils_from_ad_hoc_host() {
     ));
 
     assert!(output.contains("0x01 Read Coils (00001–09999)"), "{output}");
-    assert!(output.contains("unit 1"), "{output}");
+    assert!(output.contains("unit 255"), "{output}");
     assert!(output.contains("request 01 00 03 00 05"), "{output}");
 
     let grid = rows(&output);
@@ -574,7 +574,7 @@ fn writes_a_coil_and_reads_it_back() {
             output.contains("0x05 Write Single Coil (00001–09999)"),
             "{output}"
         );
-        assert!(output.contains("unit 1"), "{output}");
+        assert!(output.contains("unit 255"), "{output}");
         let request = if on {
             "05 00 0C FF 00"
         } else {
@@ -712,7 +712,7 @@ fn writes_a_register_and_reads_it_back() {
             output.contains("0x06 Write Single Register (40001–49999)"),
             "{output}"
         );
-        assert!(output.contains("unit 1"), "{output}");
+        assert!(output.contains("unit 255"), "{output}");
         assert!(output.contains("request 06 00 0C"), "{output}");
         assert!(
             output.contains(&format!("register 12 set to {expected} (0x{expected:04X})")),
@@ -747,7 +747,7 @@ fn writes_a_block_of_registers_and_reads_it_back() {
         output.contains("0x10 Write Multiple Registers (40001–49999)"),
         "{output}"
     );
-    assert!(output.contains("unit 1"), "{output}");
+    assert!(output.contains("unit 255"), "{output}");
     assert!(
         output.contains("request 10 00 0A 00 03 06 00 01 BE EF 01 2C"),
         "{output}"
@@ -829,7 +829,7 @@ fn writes_a_block_of_coils_and_reads_it_back() {
         output.contains("0x0F Write Multiple Coils (00001–09999)"),
         "{output}"
     );
-    assert!(output.contains("unit 1"), "{output}");
+    assert!(output.contains("unit 255"), "{output}");
     assert!(output.contains("request 0F 00 0A 00 05 01 0D"), "{output}");
     assert!(
         output.contains("5 coils set from 10 to 14, 3 on"),
@@ -908,7 +908,7 @@ fn writes_registers_and_reads_back_in_one_request() {
         output.contains("0x17 Read/Write Multiple Registers (40001–49999)"),
         "{output}"
     );
-    assert!(output.contains("unit 1"), "{output}");
+    assert!(output.contains("unit 255"), "{output}");
     assert!(
         output.contains("request 17 00 0A 00 04 00 0B 00 02 04 BE EF 01 2C"),
         "{output}"

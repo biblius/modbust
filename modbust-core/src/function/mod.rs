@@ -18,7 +18,7 @@ mod write_single_register;
 
 use std::fmt;
 
-pub use bits::BitValues;
+pub use bits::Bits;
 pub use read_coils::ReadCoils;
 pub use read_discrete_inputs::ReadDiscreteInputs;
 pub use read_holding_registers::ReadHoldingRegisters;
@@ -467,18 +467,23 @@ impl fmt::Display for Request {
 /// Decoded response to a [`Request`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Response {
-    Coils(BitValues),
-    DiscreteInputs(BitValues),
+    /// Function code 0x01, Read Coils.
+    Coils(Bits),
+    /// Function code 0x02, Read Discrete Inputs.
+    DiscreteInputs(Bits),
+    /// Function code 0x03, Read Holding Registers.
     HoldingRegisters(RegisterValues),
+    /// Function code 0x04, Read Input Registers.
     InputRegisters(RegisterValues),
-    /// The write the slave confirmed.
+    /// Function code 0x05, Write Single Coil. The write the slave confirmed.
     CoilWritten(WriteSingleCoil),
-    /// The write the slave confirmed.
+    /// Function code 0x06, Write Single Register. The write the slave confirmed.
     RegisterWritten(WriteSingleRegister),
-    /// The write the slave confirmed.
+    /// Function code 0x0F, Write Multiple Coils. The write the slave confirmed.
     CoilsWritten(WriteMultipleCoils),
-    /// The write the slave confirmed.
+    /// Function code 0x10, Write Multiple Registers. The write the slave confirmed.
     RegistersWritten(WriteMultipleRegisters),
+    /// Function code 0x17, Read/Write Multiple Registers.
     /// The registers a read/write read, once its write was applied.
     RegistersExchanged(RegistersExchanged),
 }
@@ -499,7 +504,7 @@ impl Response {
     }
 
     /// The bit values, for the functions that read single bits.
-    pub fn bits(&self) -> Option<&BitValues> {
+    pub fn bits(&self) -> Option<&Bits> {
         match self {
             Self::Coils(values) | Self::DiscreteInputs(values) => Some(values),
             Self::HoldingRegisters(_)
@@ -586,7 +591,7 @@ impl Response {
 /// Data returned by a read, independent of which table it was read from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Values {
-    Bits(BitValues),
+    Bits(Bits),
     Registers(RegisterValues),
 }
 
@@ -609,7 +614,7 @@ impl Values {
         self.len() == 0
     }
 
-    pub fn bits(&self) -> Option<&BitValues> {
+    pub fn bits(&self) -> Option<&Bits> {
         match self {
             Self::Bits(values) => Some(values),
             Self::Registers(_) => None,
@@ -627,7 +632,9 @@ impl Values {
 /// Request PDU shared by the read functions: function, start address, quantity.
 fn read_pdu(function: u8, start: u16, quantity: u16) -> [u8; 5] {
     let [start_hi, start_lo] = start.to_be_bytes();
+
     let [qty_hi, qty_lo] = quantity.to_be_bytes();
+
     [function, start_hi, start_lo, qty_hi, qty_lo]
 }
 
@@ -636,9 +643,11 @@ fn check_range(start: u16, quantity: u16, max: u16) -> Result<(), RequestError> 
     if quantity == 0 || quantity > max {
         return Err(RequestError::QuantityOutOfRange { quantity, max });
     }
-    if u32::from(start) + u32::from(quantity) > 0x1_0000 {
+
+    if start as u32 + quantity as u32 > u16::MAX as u32 {
         return Err(RequestError::AddressOverflow { start, quantity });
     }
+
     Ok(())
 }
 

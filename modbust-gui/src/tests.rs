@@ -1276,7 +1276,7 @@ async fn the_menu_write_goes_to_the_unit_that_was_read() {
         .entries()
         .find(|entry| entry.summary.contains("Write Single Coil"))
         .unwrap();
-    assert!(entry.detail.as_deref().unwrap().contains("unit 1 "));
+    assert!(entry.detail.as_deref().unwrap().contains("unit 255 "));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1582,7 +1582,7 @@ async fn the_register_write_goes_to_the_unit_that_was_read() {
         .entries()
         .find(|entry| entry.summary.contains("Write Single Register"))
         .unwrap();
-    assert!(entry.detail.as_deref().unwrap().contains("unit 1 "));
+    assert!(entry.detail.as_deref().unwrap().contains("unit 255 "));
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -4,12 +4,12 @@ use crate::transport::TransportError;
 
 /// States of a contiguous block of single-bit items (coils or discrete inputs).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BitValues {
+pub struct Bits {
     start: u16,
     values: Vec<bool>,
 }
 
-impl BitValues {
+impl Bits {
     pub fn new(start: u16, values: Vec<bool>) -> Self {
         Self { start, values }
     }
@@ -89,14 +89,14 @@ mod tests {
             1, 1, 0, 1, 0, 1, 1, 0, // 0x6B
             1, 0, 1, // 0x05
         ];
-        let values = BitValues::new(19, bits.iter().map(|&b| b == 1).collect());
+        let values = Bits::new(19, bits.iter().map(|&b| b == 1).collect());
         assert_eq!(values.packed(), vec![0xCD, 0x6B, 0x05]);
         assert_eq!(values.count_on(), 12);
     }
 
     #[test]
     fn lookup_is_by_absolute_address() {
-        let values = BitValues::new(4, vec![true, false, true]);
+        let values = Bits::new(4, vec![true, false, true]);
         assert_eq!(values.get(3), None);
         assert_eq!(values.get(4), Some(true));
         assert_eq!(values.get(5), Some(false));
@@ -110,9 +110,9 @@ mod tests {
 
     #[test]
     fn response_length_is_checked() {
-        assert!(BitValues::from_response(0, 3, vec![true; 3]).is_ok());
+        assert!(Bits::from_response(0, 3, vec![true; 3]).is_ok());
         assert!(matches!(
-            BitValues::from_response(0, 3, vec![true; 2]),
+            Bits::from_response(0, 3, vec![true; 2]),
             Err(TransportError::InvalidResponse(_))
         ));
     }

@@ -133,7 +133,7 @@ pub enum DeviceCommand {
         #[arg(short, long, default_value_t = modbust_core::transport::tcp::DEFAULT_PORT)]
         port: u16,
 
-        /// Default unit identifier (slave address)
+        /// Unit identifier (0xFF for a TCP server addressed by IP)
         #[arg(short, long, default_value_t = modbust_core::device::DEFAULT_UNIT_ID)]
         unit: u8,
 
@@ -173,7 +173,7 @@ pub struct ConnectionOverrides {
     #[arg(short, long)]
     pub port: Option<u16>,
 
-    /// Unit identifier (slave address)
+    /// Unit identifier (0xFF for a TCP server addressed by IP)
     #[arg(short, long)]
     pub unit: Option<u8>,
 

@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use modbust_core::device::Device;
 use modbust_core::function::{
-    BitValues, RegisterValues, RegistersExchanged, Request, WriteMultipleCoils,
-    WriteMultipleRegisters, WriteSingleCoil, WriteSingleRegister, format_pdu,
+    Bits, RegisterValues, RegistersExchanged, Request, WriteMultipleCoils, WriteMultipleRegisters,
+    WriteSingleCoil, WriteSingleRegister, format_pdu,
 };
 use modbust_core::transport::TcpParams;
 
@@ -115,7 +115,7 @@ impl Shown<'_> {
 }
 
 /// Prints the result of a single-bit read (coils or discrete inputs).
-pub fn bits(shown: &Shown<'_>, values: &BitValues) {
+pub fn bits(shown: &Shown<'_>, values: &Bits) {
     let on = values.count_on();
     let summary = format!("{on} on, {} off", values.len() - on);
     print!("{}{}", shown.heading(&summary), bit_grid(values));
@@ -157,7 +157,7 @@ pub fn coils_written(shown: &Shown<'_>, write: &WriteMultipleCoils) {
         write.end(),
         write.count_on()
     );
-    let values = BitValues::new(write.start(), write.values().to_vec());
+    let values = Bits::new(write.start(), write.values().to_vec());
     print!("{}{}", shown.heading(&summary), bit_grid(&values));
 }
 
@@ -220,7 +220,7 @@ fn binary(value: u16) -> String {
 /// left the address of each row's first column. Rows start at multiples of the
 /// column count, so a cell's address is its row label plus its column. Cells
 /// outside the read stay empty.
-pub fn bit_grid(values: &BitValues) -> String {
+pub fn bit_grid(values: &Bits) -> String {
     let mut align = vec![Align::Right];
     align.extend((0..BIT_COLUMNS).map(|_| Align::Center));
     let mut header = vec!["ADDRESS".to_owned()];
@@ -276,7 +276,7 @@ mod tests {
 
     #[test]
     fn grid_rows_are_labelled_with_the_address_of_their_first_column() {
-        let values = BitValues::new(
+        let values = Bits::new(
             6,
             vec![
                 true, false, true, true, false, false, false, false, true, true,
@@ -306,7 +306,7 @@ mod tests {
 
     #[test]
     fn grid_does_not_overflow_the_address_space() {
-        let values = BitValues::new(u16::MAX, vec![true]);
+        let values = Bits::new(u16::MAX, vec![true]);
         let rows = cells(&bit_grid(&values));
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1][0], "65530");

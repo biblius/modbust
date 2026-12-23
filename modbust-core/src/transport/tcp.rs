@@ -57,19 +57,23 @@ impl TcpParams {
 
     pub fn validate(&self) -> Result<(), TransportError> {
         let host = self.host.trim();
+
         if host.is_empty() {
             return Err(TransportError::InvalidParams(
                 "host must not be empty".into(),
             ));
         }
+
         if host.contains(char::is_whitespace) || host.contains('\0') {
             return Err(TransportError::InvalidParams(format!(
                 "host {host:?} contains invalid characters"
             )));
         }
+
         if self.port == 0 {
             return Err(TransportError::InvalidParams("port must not be 0".into()));
         }
+
         if !(MIN_RESPONSE_TIMEOUT..=MAX_RESPONSE_TIMEOUT).contains(&self.response_timeout) {
             return Err(TransportError::InvalidParams(format!(
                 "response timeout must be between {} ms and {} s",
@@ -77,20 +81,21 @@ impl TcpParams {
                 MAX_RESPONSE_TIMEOUT.as_secs()
             )));
         }
+
         Ok(())
     }
 }
 
 /// Owns a libmodbus TCP context.
 pub struct TcpTransport {
+    /// The Modbus context
     ctx: NonNull<ffi::modbus_t>,
+
+    /// Connection parameters.
     params: TcpParams,
+
     connected: bool,
 }
-
-// SAFETY: a libmodbus context has no thread affinity; it only must not be used
-// from two threads at once, which `&mut self` on every operation guarantees.
-unsafe impl Send for TcpTransport {}
 
 impl TcpTransport {
     pub fn new(params: TcpParams) -> Result<Self, TransportError> {
@@ -98,11 +103,13 @@ impl TcpTransport {
 
         let node = CString::new(params.host.trim())
             .map_err(|_| TransportError::InvalidParams("host contains a NUL byte".into()))?;
+
         let service = CString::new(params.port.to_string()).expect("digits contain no NUL");
 
         // SAFETY: both pointers are valid NUL-terminated strings for the call;
         // libmodbus copies them into the context.
         let ctx = unsafe { ffi::modbus_new_tcp_pi(node.as_ptr(), service.as_ptr()) };
+
         let ctx = NonNull::new(ctx).ok_or_else(last_error)?;
 
         let transport = Self {
@@ -112,6 +119,7 @@ impl TcpTransport {
         };
 
         let timeout = transport.params.response_timeout;
+
         // SAFETY: `ctx` is a live context owned by `transport`.
         unsafe {
             // Accept the full 0..=255 unit id range: gateways commonly route on
@@ -120,6 +128,7 @@ impl TcpTransport {
                 ctx.as_ptr(),
                 ffi::MODBUS_QUIRK_MAX_SLAVE,
             ))?;
+
             check(ffi::modbus_set_response_timeout(
                 ctx.as_ptr(),
                 timeout.as_secs() as u32,
@@ -130,18 +139,17 @@ impl TcpTransport {
         Ok(transport)
     }
 
-    pub fn params(&self) -> &TcpParams {
-        &self.params
-    }
-
     /// Checks the link is up, resets the error state a failure will be read
     /// from, and addresses the transaction to `unit_id`.
     fn begin_transaction(&mut self, unit_id: u8) -> Result<(), TransportError> {
         if !self.connected {
             return Err(TransportError::NotConnected);
         }
+
         clear_error();
+
         // SAFETY: live context; any u8 is accepted with MODBUS_QUIRK_MAX_SLAVE.
+        // libmodbus copies this value into the MBAP Unit Identifier.
         check(unsafe { ffi::modbus_set_slave(self.ctx.as_ptr(), c_int::from(unit_id)) })
     }
 
@@ -154,7 +162,8 @@ impl TcpTransport {
         address: u16,
         quantity: u16,
     ) -> Result<Vec<bool>, TransportError> {
-        let bits = self.read_items(read, unit_id, address, quantity)?;
+        let bits = self.read(read, unit_id, address, quantity)?;
+
         Ok(bits.into_iter().map(|bit| bit != 0).collect())
     }
 
@@ -168,12 +177,12 @@ impl TcpTransport {
         address: u16,
         quantity: u16,
     ) -> Result<Vec<u16>, TransportError> {
-        self.read_items(read, unit_id, address, quantity)
+        self.read(read, unit_id, address, quantity)
     }
 
     /// Shared body of the read calls: one `T` (a bit as `u8`, or a register as
     /// `u16`) per requested item, as libmodbus' `modbus_read_*` functions fill in.
-    fn read_items<T: Default + Clone>(
+    fn read<T: Default + Clone>(
         &mut self,
         read: unsafe extern "C" fn(*mut ffi::modbus_t, c_int, c_int, *mut T) -> c_int,
         unit_id: u8,
@@ -183,6 +192,7 @@ impl TcpTransport {
         self.begin_transaction(unit_id)?;
 
         let mut buffer = vec![T::default(); usize::from(quantity)];
+
         // SAFETY: live context; `buffer` holds `quantity` items, which is the
         // maximum libmodbus writes for a `nb` of `quantity`.
         let rc = unsafe {
@@ -193,15 +203,18 @@ impl TcpTransport {
                 buffer.as_mut_ptr(),
             )
         };
+
         if rc < 0 {
             let error = last_error();
             return Err(self.on_transaction_error(error));
         }
+
         if rc as usize != buffer.len() {
             return Err(TransportError::InvalidResponse(format!(
                 "expected {quantity} items, slave returned {rc}"
             )));
         }
+
         Ok(buffer)
     }
 
@@ -230,17 +243,23 @@ impl Transport for TcpTransport {
         if self.connected {
             return Ok(());
         }
+
         clear_error();
+
         // SAFETY: live context.
         let rc = unsafe { ffi::modbus_connect(self.ctx.as_ptr()) };
+
         if rc < 0 {
             return Err(TransportError::Connect {
                 endpoint: self.endpoint(),
                 reason: last_error_message(),
             });
         }
+
         self.connected = true;
+
         tracing::debug!(endpoint = %self.endpoint(), "connected");
+
         Ok(())
     }
 
@@ -248,7 +267,9 @@ impl Transport for TcpTransport {
         if self.connected {
             // SAFETY: live context; closing an open socket.
             unsafe { ffi::modbus_close(self.ctx.as_ptr()) };
+
             self.connected = false;
+
             tracing::debug!(endpoint = %self.endpoint(), "disconnected");
         }
     }
@@ -306,10 +327,12 @@ impl Transport for TcpTransport {
         let rc = unsafe {
             ffi::modbus_write_bit(self.ctx.as_ptr(), c_int::from(address), c_int::from(value))
         };
+
         if rc < 0 {
             let error = last_error();
             return Err(self.on_transaction_error(error));
         }
+
         Ok(())
     }
 
@@ -325,10 +348,12 @@ impl Transport for TcpTransport {
         // address and value with the request and fails when they differ.
         let rc =
             unsafe { ffi::modbus_write_register(self.ctx.as_ptr(), c_int::from(address), value) };
+
         if rc < 0 {
             let error = last_error();
             return Err(self.on_transaction_error(error));
         }
+
         Ok(())
     }
 
@@ -342,6 +367,7 @@ impl Transport for TcpTransport {
 
         // libmodbus takes one byte per coil.
         let bits: Vec<u8> = values.iter().map(|&on| u8::from(on)).collect();
+
         // SAFETY: live context and a buffer of exactly `values.len()` bytes.
         // libmodbus compares the slave's echo of the address and quantity with
         // the request and fails when they differ.
@@ -353,16 +379,19 @@ impl Transport for TcpTransport {
                 bits.as_ptr(),
             )
         };
+
         if rc < 0 {
             let error = last_error();
             return Err(self.on_transaction_error(error));
         }
-        if usize::try_from(rc) != Ok(values.len()) {
+
+        if rc as usize != values.len() {
             return Err(TransportError::InvalidResponse(format!(
                 "wrote {} coils but the slave confirmed {rc}",
                 values.len()
             )));
         }
+
         Ok(())
     }
 
@@ -377,6 +406,7 @@ impl Transport for TcpTransport {
         self.begin_transaction(unit_id)?;
 
         let mut buffer = vec![0u16; usize::from(read_quantity)];
+
         // SAFETY: live context; `values` holds `values.len()` registers to send
         // and `buffer` has room for the `read_quantity` registers libmodbus
         // stores.
@@ -391,10 +421,12 @@ impl Transport for TcpTransport {
                 buffer.as_mut_ptr(),
             )
         };
+
         if rc < 0 {
             let error = last_error();
             return Err(self.on_transaction_error(error));
         }
+
         if usize::try_from(rc) != Ok(buffer.len()) {
             return Err(TransportError::InvalidResponse(format!(
                 "expected {read_quantity} registers, slave returned {rc}"
@@ -496,20 +528,25 @@ fn classify_errno(code: c_int) -> TransportError {
 
     let exception_range =
         (ffi::MODBUS_ENOBASE + 1)..(ffi::MODBUS_ENOBASE + ffi::MODBUS_EXCEPTION_MAX);
+
     if exception_range.contains(&code) {
         return TransportError::Exception(ModbusException::from_code(
             (code - ffi::MODBUS_ENOBASE) as u8,
         ));
     }
+
     if (ffi::EMBBADCRC..=ffi::EMBBADSLAVE).contains(&code) {
         return TransportError::InvalidResponse(strerror(code));
     }
+
     if code == timed_out {
         return TransportError::Timeout;
     }
+
     if link_lost {
         return TransportError::ConnectionLost(strerror(code));
     }
+
     TransportError::Os {
         code,
         message: strerror(code),
