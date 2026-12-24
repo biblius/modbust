@@ -644,7 +644,7 @@ fn check_range(start: u16, quantity: u16, max: u16) -> Result<(), RequestError> 
         return Err(RequestError::QuantityOutOfRange { quantity, max });
     }
 
-    if start as u32 + quantity as u32 > u16::MAX as u32 {
+    if start as u32 + quantity as u32 > u16::MAX as u32 + 1 {
         return Err(RequestError::AddressOverflow { start, quantity });
     }
 

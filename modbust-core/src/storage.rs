@@ -1,4 +1,4 @@
-//! Persistence of [`Device`] profiles in SQLite.
+//! Persistence of [`Device`] profiles and their [`RequestTemplate`]s in SQLite.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -7,6 +7,8 @@ use std::time::Duration;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 
 use crate::device::{Device, DeviceDraft, DeviceId, ValidationError};
+use crate::function::FunctionCode;
+use crate::template::{RequestTemplate, TemplateDraft, TemplateError, TemplateId};
 use crate::transport::TcpParams;
 
 const DATABASE_FILE: &str = "modbust.db";
@@ -18,13 +20,22 @@ pub enum StorageError {
     #[error(transparent)]
     Invalid(#[from] ValidationError),
 
+    #[error(transparent)]
+    InvalidTemplate(#[from] TemplateError),
+
     #[error("device not found")]
     NotFound,
+
+    #[error("saved request not found")]
+    TemplateNotFound,
 
     #[error("a device named {0:?} already exists")]
     DuplicateName(String),
 
-    #[error("stored device record is corrupt: {0}")]
+    #[error("this device already has a request named {0:?}")]
+    DuplicateTemplateName(String),
+
+    #[error("stored record is corrupt: {0}")]
     Corrupt(String),
 
     #[error("could not determine a data directory")]
@@ -96,7 +107,49 @@ impl TryFrom<DeviceRow> for Device {
     }
 }
 
-/// Repository of saved devices.
+#[derive(sqlx::FromRow)]
+struct TemplateRow {
+    id: i64,
+    device_id: i64,
+    name: String,
+    function_code: i64,
+    start_address: i64,
+    quantity: i64,
+    columns: i64,
+    format: String,
+}
+
+impl TryFrom<TemplateRow> for RequestTemplate {
+    type Error = StorageError;
+
+    fn try_from(row: TemplateRow) -> Result<Self, Self::Error> {
+        let corrupt = |field: &str, value: i64| {
+            StorageError::Corrupt(format!(
+                "saved request {} has invalid {field} {value}",
+                row.id
+            ))
+        };
+        let word =
+            |field: &str, value: i64| u16::try_from(value).map_err(|_| corrupt(field, value));
+        let function = u8::try_from(row.function_code)
+            .ok()
+            .and_then(FunctionCode::from_code)
+            .ok_or_else(|| corrupt("function code", row.function_code))?;
+
+        Ok(RequestTemplate {
+            id: TemplateId(row.id),
+            device_id: DeviceId(row.device_id),
+            function,
+            address: word("start address", row.start_address)?,
+            quantity: word("quantity", row.quantity)?,
+            columns: word("column count", row.columns)?,
+            name: row.name,
+            format: row.format,
+        })
+    }
+}
+
+/// Repository of saved devices, their request templates and the settings.
 #[derive(Debug, Clone)]
 pub struct DeviceStore {
     pool: SqlitePool,
@@ -237,6 +290,74 @@ impl DeviceStore {
         Ok(())
     }
 
+    /// The request templates of a device, by name.
+    pub async fn templates(
+        &self,
+        device_id: DeviceId,
+    ) -> Result<Vec<RequestTemplate>, StorageError> {
+        sqlx::query_as::<_, TemplateRow>(
+            "SELECT id, device_id, name, function_code, start_address, quantity, columns, format \
+             FROM request_templates WHERE device_id = ? ORDER BY name COLLATE NOCASE, id",
+        )
+        .bind(device_id.0)
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(RequestTemplate::try_from)
+        .collect()
+    }
+
+    pub async fn create_template(
+        &self,
+        device_id: DeviceId,
+        draft: TemplateDraft,
+    ) -> Result<RequestTemplate, StorageError> {
+        let draft = draft.normalized()?;
+        sqlx::query_as::<_, TemplateRow>(
+            "INSERT INTO request_templates \
+             (device_id, name, function_code, start_address, quantity, columns, format) \
+             VALUES (?, ?, ?, ?, ?, ?, ?) \
+             RETURNING id, device_id, name, function_code, start_address, quantity, columns, format",
+        )
+        .bind(device_id.0)
+        .bind(&draft.name)
+        .bind(i64::from(draft.function.code()))
+        .bind(i64::from(draft.address))
+        .bind(i64::from(draft.quantity))
+        .bind(i64::from(draft.columns))
+        .bind(&draft.format)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|error| map_template_error(error, &draft.name))?
+        .try_into()
+    }
+
+    pub async fn update_template(
+        &self,
+        id: TemplateId,
+        draft: TemplateDraft,
+    ) -> Result<RequestTemplate, StorageError> {
+        let draft = draft.normalized()?;
+        sqlx::query_as::<_, TemplateRow>(
+            "UPDATE request_templates \
+             SET name = ?, function_code = ?, start_address = ?, quantity = ?, columns = ?, \
+                 format = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+             WHERE id = ? \
+             RETURNING id, device_id, name, function_code, start_address, quantity, columns, format",
+        )
+        .bind(&draft.name)
+        .bind(i64::from(draft.function.code()))
+        .bind(i64::from(draft.address))
+        .bind(i64::from(draft.quantity))
+        .bind(i64::from(draft.columns))
+        .bind(&draft.format)
+        .bind(id.0)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|error| map_template_error(error, &draft.name))?
+        .try_into()
+    }
+
     /// A remembered preference, or `None` if it was never stored.
     pub async fn setting(&self, key: &str) -> Result<Option<String>, StorageError> {
         Ok(
@@ -277,6 +398,20 @@ fn map_unique_violation(error: sqlx::Error, name: &str) -> StorageError {
         StorageError::DuplicateName(name.to_owned())
     } else {
         error.into()
+    }
+}
+
+fn map_template_error(error: sqlx::Error, name: &str) -> StorageError {
+    if matches!(error, sqlx::Error::RowNotFound) {
+        return StorageError::TemplateNotFound;
+    }
+    match error.as_database_error() {
+        Some(db) if db.is_unique_violation() => {
+            StorageError::DuplicateTemplateName(name.to_owned())
+        }
+        // The only foreign key is the device.
+        Some(db) if db.is_foreign_key_violation() => StorageError::NotFound,
+        _ => error.into(),
     }
 }
 
@@ -403,6 +538,97 @@ mod tests {
         assert!(matches!(
             store.update(DeviceId(42), draft("ghost")).await,
             Err(StorageError::NotFound)
+        ));
+    }
+
+    fn template(name: &str) -> TemplateDraft {
+        TemplateDraft {
+            name: name.into(),
+            function: FunctionCode::ReadHoldingRegisters,
+            address: 100,
+            quantity: 8,
+            columns: 4,
+            format: "float-abcd".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn templates_round_trip() {
+        let store = DeviceStore::in_memory().await.unwrap();
+        let device = store.create(draft("PLC")).await.unwrap();
+
+        let created = store
+            .create_template(device.id, template(" Temperatures "))
+            .await
+            .unwrap();
+        assert_eq!(created.device_id, device.id);
+        assert_eq!(created.draft(), template("Temperatures"));
+
+        let changed = TemplateDraft {
+            function: FunctionCode::ReadCoils,
+            address: 65535,
+            quantity: 1,
+            columns: 10,
+            format: "hex".into(),
+            ..created.draft()
+        };
+        let updated = store
+            .update_template(created.id, changed.clone())
+            .await
+            .unwrap();
+        assert_eq!((updated.id, updated.draft()), (created.id, changed));
+        assert_eq!(store.templates(device.id).await.unwrap(), [updated]);
+    }
+
+    #[tokio::test]
+    async fn templates_belong_to_one_device_and_go_with_it() {
+        let store = DeviceStore::in_memory().await.unwrap();
+        let first = store.create(draft("First")).await.unwrap();
+        let second = store.create(draft("Second")).await.unwrap();
+        for name in ["bravo", "Alpha"] {
+            store
+                .create_template(first.id, template(name))
+                .await
+                .unwrap();
+        }
+        // Names only have to be unique within a device.
+        store
+            .create_template(second.id, template("Alpha"))
+            .await
+            .unwrap();
+        assert!(matches!(
+            store.create_template(first.id, template("ALPHA")).await,
+            Err(StorageError::DuplicateTemplateName(_))
+        ));
+
+        let names: Vec<_> = store
+            .templates(first.id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|template| template.name)
+            .collect();
+        assert_eq!(names, ["Alpha", "bravo"]);
+
+        store.delete(first.id).await.unwrap();
+        assert!(store.templates(first.id).await.unwrap().is_empty());
+        assert_eq!(store.templates(second.id).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn templates_need_an_existing_device_or_record() {
+        let store = DeviceStore::in_memory().await.unwrap();
+        assert!(matches!(
+            store.create_template(DeviceId(42), template("x")).await,
+            Err(StorageError::NotFound)
+        ));
+        assert!(matches!(
+            store.update_template(TemplateId(42), template("x")).await,
+            Err(StorageError::TemplateNotFound)
+        ));
+        assert!(matches!(
+            store.create_template(DeviceId(42), template(" ")).await,
+            Err(StorageError::InvalidTemplate(TemplateError::EmptyName))
         ));
     }
 

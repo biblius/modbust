@@ -20,7 +20,7 @@ use crate::forms::{RegisterFormat, parse_register_value};
 use modbust_core::storage::DeviceStore;
 use modbust_sim::{SimConfig, Simulator as Slave};
 
-use crate::app::{App, BannerKind, Link, Message, Storage};
+use crate::app::{App, Link, Message, Storage};
 use crate::log::LogKind;
 use crate::view;
 
@@ -98,6 +98,23 @@ impl Harness {
         self.ui().find(label).is_ok()
     }
 
+    /// Clicks the icon button with `id`. Returns what it produced.
+    fn press_icon(&self, id: &'static str) -> Vec<Message> {
+        let mut ui = self.ui();
+        ui.click(iced::widget::Id::new(id))
+            .unwrap_or_else(|_| panic!("{id:?} should be on screen"));
+        ui.into_messages().collect()
+    }
+
+    /// Clicks the icon button with `id` and processes the resulting messages.
+    async fn click_icon(&mut self, id: &'static str) {
+        let messages = self.press_icon(id);
+        assert!(!messages.is_empty(), "clicking {id:?} did nothing");
+        for message in messages {
+            self.send(message).await;
+        }
+    }
+
     /// Right clicks the first widget showing `label`. Returns what it produced.
     fn right_click(&self, label: &str) -> Vec<Message> {
         let mut ui = self.ui();
@@ -156,6 +173,7 @@ async fn saves_device_and_lists_it() {
     assert_eq!(saved[0].connection.port, sim.local_addr().port());
     assert_eq!(harness.app.selected, Some(saved[0].id));
     assert!(!harness.app.has_unsaved_changes());
+    assert!(harness.app.banner.is_none(), "success is not announced");
     assert!(harness.shows("Test bench"));
 }
 
@@ -736,10 +754,7 @@ async fn slave_exception_is_reported_and_link_stays_up() {
         harness.app.log.entries().next().map(|entry| entry.kind),
         Some(LogKind::Failure)
     );
-    assert_eq!(
-        harness.app.banner.as_ref().map(|banner| banner.kind),
-        Some(BannerKind::Error)
-    );
+    assert!(harness.app.banner.is_some());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -757,10 +772,7 @@ async fn connect_failure_leaves_app_disconnected() {
     harness.click("Connect").await;
 
     assert!(matches!(harness.app.link, Link::Disconnected));
-    assert_eq!(
-        harness.app.banner.as_ref().map(|banner| banner.kind),
-        Some(BannerKind::Error)
-    );
+    assert!(harness.app.banner.is_some());
     assert_eq!(harness.app.log.failures(), 1);
 }
 
@@ -793,6 +805,7 @@ async fn delete_needs_confirmation() {
 
     harness.click("Confirm delete").await;
     assert!(harness.store().list().await.unwrap().is_empty());
+    assert!(harness.app.banner.is_none(), "success is not announced");
     assert!(harness.app.selected.is_none());
 }
 
@@ -957,10 +970,7 @@ async fn reading_without_a_slave_reports_the_failed_connection_only() {
     );
     assert!(harness.app.readout.is_none());
     assert_eq!(harness.app.log.failures(), 1);
-    assert_eq!(
-        harness.app.banner.as_ref().map(|banner| banner.kind),
-        Some(BannerKind::Error)
-    );
+    assert!(harness.app.banner.is_some());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -997,24 +1007,25 @@ async fn the_connection_panel_folds_away_but_keeps_the_link_controls() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_transaction_log_folds_away() {
+async fn the_transaction_log_starts_folded_and_unfolds() {
     let sim = slave(SimConfig::default());
     let mut harness = Harness::new().await;
     harness.fill_connection("Bench", &sim).await;
     harness.click("Read").await;
+    assert!(!harness.app.log_open, "folded by default");
+    assert!(!harness.shows("Clear"));
+    assert!(harness.shows("1 ok"), "the counters stay visible");
+    harness.snapshot("19-log-folded");
+
+    // Entries logged while it was folded are there when it opens.
+    harness.click("Transaction log").await;
     assert!(harness.app.log_open);
+    assert_eq!(harness.app.log.successes(), 1);
     assert!(harness.shows("Clear"));
 
     harness.click("Transaction log").await;
     assert!(!harness.app.log_open);
     assert!(!harness.shows("Clear"));
-    assert!(harness.shows("1 ok"), "the counters stay visible");
-    harness.snapshot("19-log-folded");
-
-    // Folding does not discard anything.
-    harness.click("Transaction log").await;
-    assert_eq!(harness.app.log.successes(), 1);
-    assert!(harness.shows("Clear"));
 }
 
 async fn prepare_write(harness: &mut Harness, address: &str, on: bool) {
@@ -1112,10 +1123,7 @@ async fn a_rejected_write_is_logged_and_the_link_survives() {
     assert_eq!(sim.coils(), vec![false; 8]);
     assert_eq!(harness.app.log.failures(), 1);
     assert_eq!(harness.app.log.successes(), 0);
-    assert_eq!(
-        harness.app.banner.as_ref().map(|banner| banner.kind),
-        Some(BannerKind::Error)
-    );
+    assert!(harness.app.banner.is_some());
     assert!(
         harness.app.is_connected(),
         "an exception is not a lost link"
@@ -1350,10 +1358,7 @@ async fn a_rejected_menu_write_is_logged_and_reported() {
 
     assert!(harness.app.is_connected());
     assert_eq!(harness.app.log.failures(), 1);
-    assert_eq!(
-        harness.app.banner.as_ref().map(|banner| banner.kind),
-        Some(BannerKind::Error)
-    );
+    assert!(harness.app.banner.is_some());
     assert!(harness.app.coil_menu.is_none());
 }
 
@@ -1678,10 +1683,7 @@ async fn a_rejected_register_write_is_logged_and_reported() {
 
     assert!(harness.app.is_connected());
     assert_eq!(harness.app.log.failures(), 1);
-    assert_eq!(
-        harness.app.banner.as_ref().map(|banner| banner.kind),
-        Some(BannerKind::Error)
-    );
+    assert!(harness.app.banner.is_some());
     assert!(harness.app.register_menu.is_none());
 }
 
@@ -1845,10 +1847,7 @@ async fn a_block_that_does_not_fit_the_slave_is_logged_and_reported() {
     assert_eq!(sim.holding_registers(), vec![5; 32]);
     assert!(harness.app.is_connected());
     assert_eq!(harness.app.log.failures(), 1);
-    assert_eq!(
-        harness.app.banner.as_ref().map(|banner| banner.kind),
-        Some(BannerKind::Error)
-    );
+    assert!(harness.app.banner.is_some());
     assert!(!harness.app.in_flight);
 }
 
@@ -2171,10 +2170,7 @@ async fn a_rejected_coil_block_is_reported_and_changes_nothing() {
     harness.click("Write").await;
 
     assert_eq!(sim.coils(), vec![true; 64]);
-    assert_eq!(
-        harness.app.banner.as_ref().map(|banner| banner.kind),
-        Some(BannerKind::Error)
-    );
+    assert!(harness.app.banner.is_some());
     assert!(harness.app.is_connected());
 }
 
@@ -2236,6 +2232,14 @@ async fn a_read_write_shows_what_it_writes_and_what_it_reads() {
     }
     assert!(!harness.shows("Poll interval (ms)"));
     assert!(!harness.shows("Value"));
+    // Side by side: what is written on the left, what is read on the right.
+    {
+        let mut ui = harness.ui();
+        let write = ui.find("Holding registers to write").unwrap().bounds();
+        let read = ui.find("Holding registers read").unwrap().bounds();
+        assert!(read.x > write.x);
+        assert_eq!(read.y, write.y);
+    }
     let pdu = harness.app.request().unwrap().pdu();
     assert_eq!(pdu[..10], [0x17, 0, 4, 0, 6, 0, 6, 0, 3, 6]);
     assert!(harness.shows(&format!(
@@ -2335,10 +2339,7 @@ async fn a_read_write_that_does_not_fit_is_reported_and_changes_nothing() {
     harness.click("Write/Read").await;
 
     assert_eq!(sim.holding_registers(), (100..132).collect::<Vec<u16>>());
-    assert_eq!(
-        harness.app.banner.as_ref().map(|banner| banner.kind),
-        Some(BannerKind::Error)
-    );
+    assert!(harness.app.banner.is_some());
     assert!(harness.app.is_connected());
 }
 
@@ -2595,4 +2596,339 @@ async fn tab_does_nothing_outside_a_block_write() {
         actions(&mut harness, Message::BlockTab { back: false }).await,
         0
     );
+}
+
+/// A harness with a saved device and, saved as "Setpoints", a read of holding
+/// registers 4–9 in four hexadecimal columns.
+async fn with_template(store: DeviceStore, sim: &Slave) -> Harness {
+    let mut harness = Harness::with_store(store).await;
+    harness.fill_connection("Bench", sim).await;
+    harness.click("Save").await;
+    for message in [
+        Message::ToggleConnection,
+        Message::FunctionSelected(FunctionCode::ReadHoldingRegisters),
+        Message::AddressChanged("4".into()),
+        Message::QuantityChanged("6".into()),
+        Message::ColumnsChanged("4".into()),
+        Message::RegisterFormatSelected(RegisterFormat::Hex),
+    ] {
+        harness.send(message).await;
+    }
+    harness.click_icon("save-template-as").await;
+    harness
+        .send(Message::TemplateNameChanged("Setpoints".into()))
+        .await;
+    harness.click_icon("save-template").await;
+    harness
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_is_saved_as_a_template_of_the_device() {
+    let sim = slave(SimConfig::default());
+    let harness = with_template(DeviceStore::in_memory().await.unwrap(), &sim).await;
+
+    let device = harness.app.selected.unwrap();
+    let saved = harness.store().templates(device).await.unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].name, "Setpoints");
+    assert_eq!(saved[0].function, FunctionCode::ReadHoldingRegisters);
+    assert_eq!((saved[0].address, saved[0].quantity), (4, 6));
+    assert_eq!((saved[0].columns, saved[0].format.as_str()), (4, "hex"));
+
+    // It is now the request that is open, and its name is in the header.
+    assert_eq!(harness.app.template, Some(saved[0].id));
+    assert!(harness.app.template_name.is_none());
+    assert_eq!(harness.app.request_name(), "Setpoints");
+    assert!(!harness.app.is_modified());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn selecting_a_template_fills_the_request_in() {
+    let sim = slave(SimConfig::default());
+    let store = DeviceStore::in_memory().await.unwrap();
+    with_template(store.clone(), &sim).await;
+
+    // The next launch opens a new request, with the template in the sidebar.
+    let mut harness = Harness::with_store(store).await;
+    assert!(harness.app.template.is_none());
+    assert_eq!(harness.app.request_name(), "New request");
+    for message in [
+        Message::FunctionSelected(FunctionCode::ReadCoils),
+        Message::RegisterFormatSelected(RegisterFormat::Signed),
+        Message::FitColumnsToggled(true),
+    ] {
+        harness.send(message).await;
+    }
+
+    // Listed in the sidebar, below the devices.
+    {
+        let mut ui = harness.ui();
+        let device = ui.find("Bench").unwrap().bounds();
+        let template = ui.find("Setpoints").unwrap().bounds();
+        assert!(template.y > device.y);
+        assert!(template.x < ui.find("Start address").unwrap().bounds().x);
+    }
+    harness.click("Setpoints").await;
+
+    let app = &harness.app;
+    assert_eq!(app.request.function, FunctionCode::ReadHoldingRegisters);
+    assert_eq!(app.request.address, "4");
+    assert_eq!(app.request.quantity, "6");
+    assert_eq!(app.display.columns, "4");
+    assert!(!app.display.fit_columns);
+    assert_eq!(app.display.register_format, RegisterFormat::Hex);
+    assert!(!app.differs_from_template(app.selected_template().unwrap()));
+    harness.click("Read").await;
+    harness.snapshot("39-templates");
+    let (start, values) = read_registers_of(&harness);
+    assert_eq!((start, values.len()), (4, 6));
+
+    // Back to a new request, which starts from the default range: from the
+    // sidebar, or with the plus in the request panel.
+    let saved = harness.app.templates[0].id;
+    for from_panel in [false, true] {
+        harness.send(Message::SelectTemplate(saved)).await;
+        if from_panel {
+            harness.click_icon("new-request").await;
+        } else {
+            harness.click("New request").await;
+        }
+        assert!(harness.app.template.is_none());
+        assert_eq!(harness.app.request_name(), "New request");
+        assert_eq!(harness.app.request.address, "0");
+        assert_eq!(harness.app.request.quantity, "16");
+        assert_eq!(harness.app.display.columns, "10");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn saving_overwrites_the_template_and_saving_as_adds_one() {
+    let sim = slave(SimConfig::default());
+    let mut harness = with_template(DeviceStore::in_memory().await.unwrap(), &sim).await;
+    let device = harness.app.selected.unwrap();
+    let original = harness.app.template;
+
+    // Nothing to save until something changes.
+    assert!(harness.press_icon("save-template").is_empty());
+    harness.send(Message::AddressChanged("0x10".into())).await;
+    assert!(harness.app.is_modified());
+    harness.click_icon("save-template").await;
+    assert!(!harness.app.is_modified());
+    let saved = harness.store().templates(device).await.unwrap();
+    assert_eq!((saved.len(), saved[0].address), (1, 16));
+    assert_eq!(harness.app.template, original);
+
+    harness.send(Message::AddressChanged("20".into())).await;
+    harness.click_icon("save-template-as").await;
+    harness.snapshot("40-template-name");
+    // A name that is taken is refused and can be corrected.
+    harness
+        .send(Message::TemplateNameChanged("setpoints".into()))
+        .await;
+    harness.send(Message::TemplateNameSubmitted).await;
+    assert!(harness.app.banner.is_some());
+    assert!(harness.app.template_name.is_some());
+    harness
+        .send(Message::TemplateNameChanged("Alarms".into()))
+        .await;
+    harness.send(Message::TemplateNameSubmitted).await;
+    assert!(harness.app.banner.is_none(), "the earlier error is gone");
+
+    let saved = harness.store().templates(device).await.unwrap();
+    let saved: Vec<_> = saved.iter().map(|t| (t.name.as_str(), t.address)).collect();
+    assert_eq!(saved, [("Alarms", 20), ("Setpoints", 16)]);
+    assert_eq!(harness.app.selected_template().unwrap().name, "Alarms");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn saving_a_new_request_asks_for_a_name_which_can_be_cancelled() {
+    let sim = slave(SimConfig::default());
+    let mut harness = with_template(DeviceStore::in_memory().await.unwrap(), &sim).await;
+    harness.send(Message::NewRequest).await;
+
+    harness.click_icon("save-template").await;
+    assert!(harness.app.template_name.is_some());
+    // Without a name there is nothing to save. The first "Save" is the device's,
+    // which is folded away, so the icon is the only one.
+    assert!(harness.press_icon("save-template").is_empty());
+
+    harness.click("Cancel").await;
+    assert!(harness.app.template_name.is_none());
+    assert_eq!(harness.app.templates.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn saved_requests_are_filtered_by_name() {
+    let sim = slave(SimConfig::default());
+    let mut harness = with_template(DeviceStore::in_memory().await.unwrap(), &sim).await;
+    harness.click_icon("save-template-as").await;
+    harness
+        .send(Message::TemplateNameChanged("Pump Alarms".into()))
+        .await;
+    harness.click_icon("save-template").await;
+
+    // Typing in the field filters.
+    let typed: Vec<_> = {
+        let mut ui = harness.ui();
+        ui.click(iced::widget::Id::new("request-filter")).unwrap();
+        let _ = ui.typewrite("A");
+        ui.into_messages().collect()
+    };
+    for message in typed {
+        harness.send(message).await;
+    }
+    assert_eq!(harness.app.request_filter, "A");
+
+    // Any part of the name, in any case. A new request is not a saved one, so it
+    // stays.
+    harness
+        .send(Message::RequestFilterChanged("mP aLa".into()))
+        .await;
+    assert!(harness.shows("Pump Alarms"));
+    assert!(!harness.shows("Setpoints"));
+    assert!(harness.shows("New request"));
+    harness.snapshot("42-request-filter");
+
+    // Wildcards of the database are ordinary characters.
+    harness
+        .send(Message::RequestFilterChanged("%".into()))
+        .await;
+    assert!(!harness.shows("Pump Alarms"));
+    assert!(!harness.shows("Setpoints"));
+
+    // Saving a request the filter would hide clears the filter.
+    harness.click_icon("save-template-as").await;
+    harness
+        .send(Message::TemplateNameChanged("Levels".into()))
+        .await;
+    harness.click_icon("save-template").await;
+    assert!(harness.app.request_filter.is_empty());
+    assert!(harness.shows("Setpoints"));
+
+    // The filter does not carry over to another device.
+    harness
+        .send(Message::RequestFilterChanged("set".into()))
+        .await;
+    harness.send(Message::NewDevice).await;
+    assert!(harness.app.request_filter.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn templates_follow_the_selected_device() {
+    let sim = slave(SimConfig::default());
+    let mut harness = with_template(DeviceStore::in_memory().await.unwrap(), &sim).await;
+    let first = harness.app.selected.unwrap();
+
+    // Without a saved device there is nothing to bind a template to.
+    harness.send(Message::NewDevice).await;
+    assert!(harness.app.templates.is_empty());
+    assert!(harness.app.template.is_none());
+    assert!(harness.press_icon("save-template-as").is_empty());
+
+    harness.fill_connection("Other", &sim).await;
+    harness.click("Save").await;
+    assert!(harness.app.templates.is_empty());
+
+    harness.send(Message::SelectDevice(first)).await;
+    assert_eq!(harness.app.templates.len(), 1);
+    assert!(harness.app.template.is_none(), "opens a new request");
+
+    // A list that arrives late, for a device no longer selected, is dropped.
+    let late = harness.store().templates(first).await.unwrap();
+    harness.send(Message::NewDevice).await;
+    harness
+        .send(Message::TemplatesLoaded(first, Ok(late)))
+        .await;
+    assert!(harness.app.templates.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_template_stops_polling_and_sends_nothing() {
+    let sim = slave(SimConfig {
+        coils: vec![false; 32],
+        ..SimConfig::default()
+    });
+    let mut harness = with_template(DeviceStore::in_memory().await.unwrap(), &sim).await;
+    // A single write has no quantity field, so what is left in it is no obstacle.
+    prepare_write(&mut harness, "3", true).await;
+    harness.send(Message::QuantityChanged("x".into())).await;
+    harness.click_icon("save-template-as").await;
+    harness
+        .send(Message::TemplateNameChanged("Start pump".into()))
+        .await;
+    harness.click_icon("save-template").await;
+    let write = harness.app.selected_template().unwrap().clone();
+    assert_eq!(write.quantity, 1);
+
+    harness.send(Message::NewRequest).await;
+    harness
+        .send(Message::FunctionSelected(FunctionCode::ReadCoils))
+        .await;
+    harness.send(Message::TogglePolling(true)).await;
+    assert!(harness.app.polling.is_some());
+    harness.send(Message::SelectTemplate(write.id)).await;
+
+    assert!(harness.app.polling.is_none());
+    assert_eq!(harness.app.request.function, FunctionCode::WriteSingleCoil);
+    assert_eq!(sim.coils(), vec![false; 32]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reverting_brings_the_selected_template_back() {
+    let sim = slave(SimConfig::default());
+    let mut harness = with_template(DeviceStore::in_memory().await.unwrap(), &sim).await;
+    let template = harness.app.template;
+    assert!(harness.press_icon("revert-request").is_empty(), "unchanged");
+
+    for message in [
+        Message::FunctionSelected(FunctionCode::ReadCoils),
+        Message::AddressChanged("x".into()),
+        Message::QuantityChanged("9".into()),
+        Message::ColumnsChanged("3".into()),
+        Message::RegisterFormatSelected(RegisterFormat::Signed),
+    ] {
+        harness.send(message).await;
+    }
+    harness.snapshot("41-revert");
+    harness.click_icon("revert-request").await;
+
+    assert_eq!(harness.app.template, template);
+    let app = &harness.app;
+    assert_eq!(app.request.function, FunctionCode::ReadHoldingRegisters);
+    assert_eq!(app.request.address, "4");
+    assert_eq!(app.request.quantity, "6");
+    assert_eq!(app.display.columns, "4");
+    assert_eq!(app.display.register_format, RegisterFormat::Hex);
+    assert!(!harness.app.is_modified());
+    assert!(harness.press_icon("revert-request").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reverting_a_new_request_blanks_it() {
+    let mut harness = Harness::new().await;
+    assert!(harness.press_icon("revert-request").is_empty(), "untouched");
+
+    harness
+        .send(Message::FunctionSelected(
+            FunctionCode::ReadHoldingRegisters,
+        ))
+        .await;
+    for message in [
+        Message::AddressChanged("7".into()),
+        Message::QuantityChanged("3".into()),
+        Message::ColumnsChanged("5".into()),
+    ] {
+        harness.send(message).await;
+    }
+    harness.click_icon("revert-request").await;
+
+    assert_eq!(harness.app.request.address, "0");
+    assert_eq!(harness.app.request.quantity, "16");
+    assert_eq!(harness.app.display.columns, "10");
+    // The function is the choice of what to do, not an edit of it.
+    assert_eq!(
+        harness.app.request.function,
+        FunctionCode::ReadHoldingRegisters
+    );
+    assert!(harness.press_icon("revert-request").is_empty());
 }

@@ -1,6 +1,6 @@
 use iced::widget::{
     Column, Row, Space, button, center, checkbox, column, container, mouse_area, pick_list,
-    responsive, row, scrollable, text, text_input,
+    responsive, row, scrollable, space, text, text_input,
 };
 use iced::{Center, Element, Fill, Font, Right};
 
@@ -12,9 +12,16 @@ use modbust_core::function::{FunctionCode, Values};
 
 const GRID_SPACING: f32 = 6.0;
 
+/// Height of the row above each grid of function 0x17.
+const TOOLBAR_HEIGHT: f32 = 28.0;
+
+/// The least width of the panels of function 0x17 together at which the hint
+/// fits beside the title.
+const HINT_WIDTH: f32 = 960.0;
+
 pub fn view(app: &App) -> container::Container<'_, Message> {
     if app.request.function == FunctionCode::ReadWriteMultipleRegisters {
-        return read_write(app);
+        return container(responsive(move |size| read_write(app, size.width)));
     }
     // A block write takes its values here, in place of showing a read.
     let (title, trailing, content) = match &app.readout {
@@ -51,55 +58,67 @@ pub fn view(app: &App) -> container::Container<'_, Message> {
     card(
         title,
         trailing,
-        column![display_bar(app), content].spacing(10).height(Fill),
+        column![display_bar(app, false), content]
+            .spacing(10)
+            .height(Fill),
     )
     .height(Fill)
 }
 
-/// Function 0x17: the values to write on top, the registers read back below.
-/// Both are laid out with the column count and register format of the display,
-/// which is only offered once, in the card above.
-fn read_write(app: &App) -> container::Container<'_, Message> {
-    let (_, trailing, editor) = editor(app);
-    // The display settings sit in the heading to leave the room to the cells.
-    let settings = display_bar(app);
-    let trailing = match trailing {
-        Some(hint) => row![hint, settings].spacing(16).align_y(Center).into(),
-        None => settings,
-    };
-    let write = card("Holding registers to write", Some(trailing), editor).height(Fill);
+/// Function 0x17: the values to write on the left, the registers read back on
+/// the right. Both are laid out with the column count and register format of the
+/// display, which is only offered once, on the left.
+fn read_write(app: &App, width: f32) -> Element<'_, Message> {
+    let (_, hint, editor) = editor(app);
+    let hint = hint.filter(|_| width >= HINT_WIDTH);
+    // Rows of one height above both grids keep the two level.
+    let toolbar = |content| container(content).height(TOOLBAR_HEIGHT).align_y(Center);
+    let write = card(
+        "Holding registers to write",
+        hint,
+        column![toolbar(display_bar(app, true)), editor]
+            .spacing(10)
+            .height(Fill),
+    )
+    .height(Fill);
 
-    let (trailing, content) = match &app.readout {
+    let (details, content) = match &app.readout {
         Some(readout) if readout.function == FunctionCode::ReadHoldingRegisters => {
-            (Some(summary(readout)), values_grid(app, readout))
+            (summary(readout), values_grid(app, readout))
         }
         _ => (
-            None,
+            space::horizontal().into(),
             center(
                 text(if app.is_connected() {
-                    "Write/Read sends the values above and reads the registers back."
+                    "Write/Read sends the values and reads the registers back."
                 } else {
-                    "Write/Read connects, sends the values above and reads the registers back."
+                    "Write/Read connects, sends the values and reads the registers back."
                 })
                 .size(14)
+                .align_x(Center)
                 .style(style::muted),
             )
             .height(Fill)
             .into(),
         ),
     };
-    let read = card("Holding registers read", trailing, content).height(Fill);
+    let read = card(
+        "Holding registers read",
+        None,
+        column![toolbar(details), content].spacing(10).height(Fill),
+    )
+    .height(Fill);
 
-    container(column![write, read].spacing(12))
+    row![write, read].spacing(12).into()
 }
 
 /// Column count, fit switch and register format. Always in the card header, so
 /// they apply to whatever the grid below is showing, be it a read or the cells
-/// of a block write.
-fn display_bar(app: &App) -> Element<'_, Message> {
+/// of a block write. `compact` is for half the width, next to another panel.
+fn display_bar(app: &App, compact: bool) -> Element<'_, Message> {
     let form = &app.display;
     let columns = count_control(
-        "Columns",
+        ("Columns", if compact { "Fit" } else { "Fit to window" }),
         "10",
         &form.columns,
         form.fit_columns,
@@ -119,14 +138,14 @@ fn display_bar(app: &App) -> Element<'_, Message> {
         .into()
     });
     Row::with_children(std::iter::once(columns).chain(format))
-        .spacing(14)
+        .spacing(if compact { 8 } else { 14 })
         .align_y(Center)
         .into()
 }
 
 /// A column count with the switch that ignores it and fills the window instead.
 fn count_control<'a>(
-    label: &'a str,
+    (label, fit_label): (&'a str, &'a str),
     placeholder: &'a str,
     value: &'a str,
     fit: bool,
@@ -148,7 +167,7 @@ fn count_control<'a>(
         text(label).size(12).style(style::muted),
         count,
         checkbox(fit)
-            .label("Fit to window")
+            .label(fit_label)
             .size(16)
             .text_size(12)
             .on_toggle(on_fit),

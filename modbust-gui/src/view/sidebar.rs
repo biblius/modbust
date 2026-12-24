@@ -1,8 +1,10 @@
-use iced::widget::{Column, button, column, container, row, scrollable, space, text};
-use iced::{Center, Element, Fill};
+use iced::widget::{
+    Column, button, column, container, pick_list, row, rule, scrollable, space, text,
+};
+use iced::{Center, Element, Fill, Theme};
 use modbust_core::device::Device;
 
-use super::style;
+use super::{style, templates};
 use crate::app::{App, Message, Storage};
 
 pub fn view(app: &App) -> Element<'_, Message> {
@@ -45,12 +47,37 @@ pub fn view(app: &App) -> Element<'_, Message> {
         }
     };
 
-    container(column![heading, list].spacing(18))
-        .padding(18)
-        .width(style::SIDEBAR_WIDTH)
-        .height(Fill)
-        .style(style::sidebar)
-        .into()
+    // Devices on top, the templates of the selected one below, half the height each,
+    // and the theme at the very bottom.
+    let devices = column![heading, list].spacing(18).height(Fill);
+    container(
+        column![
+            devices,
+            rule::horizontal(1),
+            templates::view(app),
+            rule::horizontal(1),
+            theme_picker(app),
+        ]
+        .spacing(18),
+    )
+    .padding(18)
+    .width(style::SIDEBAR_WIDTH)
+    .height(Fill)
+    .style(style::sidebar)
+    .into()
+}
+
+fn theme_picker(app: &App) -> Element<'_, Message> {
+    row![
+        text("Theme").size(12).style(style::muted),
+        pick_list(Theme::ALL, Some(&app.theme), Message::ThemeSelected)
+            .text_size(13)
+            .padding([6, 10])
+            .width(Fill),
+    ]
+    .spacing(12)
+    .align_y(Center)
+    .into()
 }
 
 fn device_item(device: &Device, selected: bool) -> Element<'_, Message> {

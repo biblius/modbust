@@ -2,24 +2,28 @@
 
 mod connection;
 pub mod format;
+mod icons;
 mod log;
 mod popup;
 mod request;
 mod results;
 mod sidebar;
 mod style;
+mod templates;
 
-use iced::widget::{button, column, container, pick_list, row, space, text, text_input};
-use iced::{Center, Element, Fill, Theme};
+use std::convert::Infallible;
 
-use crate::app::{App, BannerKind, Link, Message};
+use iced::widget::{button, column, container, rich_text, row, space, span, text, text_input};
+use iced::{Center, Element, Fill, Font, Padding};
+
+use crate::app::{App, Link, Message};
 use style::Tone;
 
 pub fn view(app: &App) -> Element<'_, Message> {
     // Top to bottom in the order of the workflow: where, what, result, history.
-    let mut main = column![header(app)].spacing(12).padding([16, 20]);
+    let mut main = column![].spacing(12).padding([16, 20]);
     if let Some(banner) = &app.banner {
-        main = main.push(banner_view(banner.kind, &banner.text));
+        main = main.push(banner_view(banner));
     }
     main = main
         .push(connection::view(app))
@@ -32,35 +36,6 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .push(log::view(app));
 
     row![sidebar::view(app), main].into()
-}
-
-fn header(app: &App) -> Element<'_, Message> {
-    let title = match app.selected_device() {
-        Some(device) => device.name.as_str(),
-        None if app.form.name.trim().is_empty() => "Unsaved connection",
-        None => app.form.name.trim(),
-    };
-
-    let mut status = row![].spacing(8);
-    if let Some(interval) = app.polling {
-        status = status.push(pill(
-            format!("Polling every {} ms", interval.as_millis()),
-            Tone::Primary,
-        ));
-    }
-
-    row![
-        text(title).size(22).font(style::BOLD),
-        status,
-        space::horizontal(),
-        text("Theme").size(12).style(style::muted),
-        pick_list(Theme::ALL, Some(&app.theme), Message::ThemeSelected)
-            .text_size(13)
-            .padding([6, 10]),
-    ]
-    .spacing(12)
-    .align_y(Center)
-    .into()
 }
 
 fn link_pill(link: &Link) -> Element<'_, Message> {
@@ -78,8 +53,7 @@ fn pill<'a>(label: String, tone: Tone) -> Element<'a, Message> {
         .into()
 }
 
-fn banner_view(kind: BannerKind, message: &str) -> Element<'_, Message> {
-    let error = kind == BannerKind::Error;
+fn banner_view(message: &str) -> Element<'_, Message> {
     container(
         row![
             text(message).size(14).width(Fill),
@@ -92,7 +66,7 @@ fn banner_view(kind: BannerKind, message: &str) -> Element<'_, Message> {
     )
     .padding([8, 14])
     .width(Fill)
-    .style(move |theme| style::banner(theme, error))
+    .style(style::banner)
     .into()
 }
 
@@ -130,26 +104,10 @@ fn collapsible<'a>(
     share: Option<u16>,
     body: impl FnOnce() -> Element<'a, Message>,
 ) -> container::Container<'a, Message> {
-    let handle = button(
-        row![
-            text(title).size(15).font(style::BOLD),
-            // Centering boxes puts the smaller text's baseline above the
-            // title's, so nudge it down to sit on the same line.
-            container(
-                text(if open { "Hide" } else { "Show" })
-                    .size(11)
-                    .style(style::muted)
-            )
-            .padding(iced::Padding::ZERO.top(2)),
-        ]
-        .spacing(10)
-        .align_y(Center),
-    )
-    .padding([4, 0])
-    .style(button::text)
-    .on_press(toggle);
-
-    let mut heading = row![handle].spacing(12).align_y(Center).height(34);
+    let mut heading = row![fold_handle(title, open, toggle)]
+        .spacing(12)
+        .align_y(Center)
+        .height(34);
     heading = heading.push(match summary {
         Some(summary) => summary,
         None => space::horizontal().into(),
@@ -174,12 +132,68 @@ fn collapsible<'a>(
         .style(style::card)
 }
 
+/// The chevron and title that fold a part of a panel away and bring it back.
+fn fold_handle<'a>(title: &'a str, open: bool, toggle: Message) -> Element<'a, Message> {
+    button(
+        row![chevron(open), text(title).size(15).font(style::BOLD)]
+            .spacing(8)
+            .align_y(Center),
+    )
+    .padding([4, 0])
+    .style(button::text)
+    .on_press(toggle)
+    .into()
+}
+
+/// Smaller text that stands beside a bold title of `title_size`, on the same
+/// baseline in whatever font the system has. It is laid out in a line as tall as
+/// the title's, held open by a zero width space in the title's size and weight,
+/// so centring the two puts both baselines at the same height.
+fn beside_title<'a>(
+    title_size: f32,
+    label: impl text::IntoFragment<'a>,
+    size: f32,
+) -> text::Rich<'a, Infallible, Message> {
+    rich_text([
+        span("\u{200b}").size(title_size).font(style::BOLD),
+        span(label).size(size),
+    ])
+    .on_link_click(iced::never)
+}
+
+/// Points right at a folded section and down at an open one. The glyphs are
+/// the scrollbar arrows of the icon font that iced ships with.
+fn chevron<'a>(open: bool) -> Element<'a, Message> {
+    // The right arrow sits higher in the font than the down arrow, so it is moved
+    // down further to end up in the middle of the title as well.
+    let (glyph, nudge) = if open {
+        ('\u{e803}', Padding::ZERO.bottom(1))
+    } else {
+        ('\u{e805}', Padding::ZERO.top(2).left(0.4))
+    };
+    container(
+        text(glyph)
+            .font(Font::with_name("Iced-Icons"))
+            .size(12)
+            .style(style::muted),
+    )
+    .padding(nudge)
+    .center_x(14)
+    .into()
+}
+
 /// Label above a control.
 fn field<'a>(label: &'a str, control: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    column![text(label).size(12).style(style::muted), control.into()]
-        .spacing(4)
-        .width(Fill)
-        .into()
+    column![
+        text(label)
+            .size(12)
+            .wrapping(text::Wrapping::None)
+            .style(style::muted),
+        control.into()
+    ]
+    .spacing(4)
+    .width(Fill)
+    .into()
 }
 
 /// Text input that is highlighted when invalid; `on_input: None` renders it read-only.

@@ -149,13 +149,9 @@ pub fn pill(theme: &Theme, tone: Tone) -> container::Style {
     }
 }
 
-pub fn banner(theme: &Theme, error: bool) -> container::Style {
-    let palette = theme.extended_palette();
-    let pair = if error {
-        palette.danger.weak
-    } else {
-        palette.primary.weak
-    };
+/// The banner reporting an error.
+pub fn banner(theme: &Theme) -> container::Style {
+    let pair = theme.extended_palette().danger.weak;
     container::Style {
         background: Some(pair.color.into()),
         text_color: Some(pair.text),

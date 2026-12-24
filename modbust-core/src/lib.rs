@@ -8,7 +8,8 @@
 //!   and their decoded responses, executed against any [`transport::Transport`].
 //! - [`session`]: async facade that runs a transport on a dedicated worker
 //!   thread so frontends never block on network I/O.
-//! - [`device`] and [`storage`]: saved connection profiles persisted in SQLite.
+//! - [`device`], [`template`] and [`storage`]: saved connection profiles and
+//!   their request templates, persisted in SQLite.
 //!
 //! Frontends (CLI, GUI) only talk to this crate, never to libmodbus directly.
 
@@ -17,6 +18,7 @@ pub mod error;
 pub mod function;
 pub mod session;
 pub mod storage;
+pub mod template;
 pub mod transport;
 
 pub use error::{Error, Result};

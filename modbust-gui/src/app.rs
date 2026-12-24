@@ -15,8 +15,9 @@ use modbust_core::device::{Device, DeviceId};
 use modbust_core::function::{FunctionCode, Request, Values, format_pdu};
 use modbust_core::session::{Exchange, Session};
 use modbust_core::storage::DeviceStore;
+use modbust_core::template::{RequestTemplate, TemplateDraft, TemplateId};
 
-use crate::forms::{DeviceForm, DisplayForm, RegisterFormat, RequestForm};
+use crate::forms::{DeviceForm, DisplayForm, FormError, RegisterFormat, RequestForm};
 use crate::log::{LogKind, TransactionLog};
 use crate::preferences::{self, Preferences};
 
@@ -105,6 +106,23 @@ pub enum Message {
     ColumnsChanged(String),
     FitColumnsToggled(bool),
     RegisterFormatSelected(RegisterFormat),
+
+    TemplatesLoaded(DeviceId, Result<Vec<RequestTemplate>, Error>),
+    /// Fills the request and display settings in from a template.
+    SelectTemplate(TemplateId),
+    /// Starts over with a request that is not saved.
+    NewRequest,
+    RequestFilterChanged(String),
+    /// Undoes the edits: back to the template, or to a blank new request.
+    RevertRequest,
+    /// Overwrites the selected template. A new request asks for a name first.
+    SaveTemplate,
+    /// Opens the field for the name of a new template.
+    SaveTemplateAs,
+    TemplateNameChanged(String),
+    TemplateNameSubmitted,
+    TemplateNameDismissed,
+    TemplateSaved(Result<RequestTemplate, Error>),
 
     ToggleConnection,
     ToggleLog,
@@ -197,17 +215,6 @@ fn describe(values: &Values) -> String {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BannerKind {
-    Info,
-    Error,
-}
-
-pub struct Banner {
-    pub kind: BannerKind,
-    pub text: String,
-}
-
 pub struct App {
     pub storage: Storage,
     pub devices: Vec<Device>,
@@ -216,12 +223,21 @@ pub struct App {
     pub confirm_delete: bool,
     pub link: Link,
     pub request: RequestForm,
+    /// Request templates of the selected device.
+    pub templates: Vec<RequestTemplate>,
+    /// The template the request came from; `None` for a new request.
+    pub template: Option<TemplateId>,
+    /// Name typed for a new template, while the field for it is open.
+    pub template_name: Option<String>,
+    /// Narrows the list of saved requests down by name.
+    pub request_filter: String,
     /// Active polling interval; `None` when not polling.
     pub polling: Option<Duration>,
     pub in_flight: bool,
     pub readout: Option<Readout>,
     pub log: TransactionLog,
-    pub banner: Option<Banner>,
+    /// What went wrong, until dismissed. Success needs no announcement.
+    pub banner: Option<String>,
     pub theme: Theme,
     pub display: DisplayForm,
     /// Whether the connection form is expanded.
@@ -300,6 +316,10 @@ pub fn block_cell_id(offset: usize) -> iced::widget::Id {
 /// Id of the value field of the register menu, so it can be focused on open.
 pub const REGISTER_MENU_INPUT: &str = "register-menu-value";
 
+/// Id of the name field of a new template, so it can be focused on open.
+pub const TEMPLATE_NAME_INPUT: &str = "template-name";
+pub const REQUEST_FILTER_INPUT: &str = "request-filter";
+
 impl App {
     pub fn boot() -> (Self, Task<Message>) {
         let app = Self {
@@ -310,6 +330,10 @@ impl App {
             confirm_delete: false,
             link: Link::Disconnected,
             request: RequestForm::default(),
+            templates: Vec::new(),
+            template: None,
+            template_name: None,
+            request_filter: String::new(),
             polling: None,
             in_flight: false,
             readout: None,
@@ -318,7 +342,7 @@ impl App {
             theme: Theme::TokyoNight,
             display: DisplayForm::default(),
             connection_open: true,
-            log_open: true,
+            log_open: false,
             pending: None,
             coil_menu: None,
             register_menu: None,
@@ -355,7 +379,7 @@ impl App {
 
     /// The request the form describes, with the block typed in the register
     /// format of the display.
-    pub fn request(&self) -> Result<Request, crate::forms::FormError> {
+    pub fn request(&self) -> Result<Request, FormError> {
         self.request.request(self.display.register_format)
     }
 
@@ -390,6 +414,87 @@ impl App {
     pub fn selected_device(&self) -> Option<&Device> {
         let id = self.selected?;
         self.devices.iter().find(|device| device.id == id)
+    }
+
+    pub fn selected_template(&self) -> Option<&RequestTemplate> {
+        let id = self.template?;
+        self.templates.iter().find(|template| template.id == id)
+    }
+
+    /// The saved requests whose name contains the filter, whatever the case, like
+    /// `ILIKE %filter%`.
+    pub fn filtered_templates(&self) -> impl Iterator<Item = &RequestTemplate> {
+        let term = self.request_filter.to_lowercase();
+        self.templates
+            .iter()
+            .filter(move |template| template.name.to_lowercase().contains(&term))
+    }
+
+    /// What the request is called: the name of its template, if it has one.
+    pub fn request_name(&self) -> &str {
+        self.selected_template()
+            .map_or("New request", |template| template.name.as_str())
+    }
+
+    /// Whether the request has edits that its template does not.
+    pub fn is_modified(&self) -> bool {
+        self.selected_template()
+            .is_some_and(|template| self.differs_from_template(template))
+    }
+
+    /// What a template called `name` would hold for the request as it is now.
+    pub fn template_draft(&self, name: &str) -> Result<TemplateDraft, FormError> {
+        let function = self.request.function;
+        Ok(TemplateDraft {
+            name: name.to_owned(),
+            function,
+            address: self.request.address()?,
+            quantity: match function {
+                // Always one item, and the form does not ask for a quantity.
+                FunctionCode::WriteSingleCoil | FunctionCode::WriteSingleRegister => 1,
+                _ => self.request.quantity()?,
+            },
+            columns: if self.display.fit_columns {
+                // The count is not used while fitting, so it may be anything.
+                self.display.layout().columns
+            } else {
+                self.display.columns()?
+            },
+            format: self.display.register_format.id().to_owned(),
+        })
+    }
+
+    /// Whether the request was edited since `template` was selected or saved.
+    pub fn differs_from_template(&self, template: &RequestTemplate) -> bool {
+        self.template_draft(&template.name)
+            .map_or(true, |draft| draft != template.draft())
+    }
+
+    /// The form and display of a new request. Like at launch, only the function
+    /// and the format carry over.
+    fn blank_request(&self) -> (RequestForm, DisplayForm) {
+        (
+            RequestForm {
+                function: self.request.function,
+                poll_interval_ms: self.request.poll_interval_ms.clone(),
+                ..RequestForm::default()
+            },
+            DisplayForm {
+                register_format: self.display.register_format,
+                ..DisplayForm::default()
+            },
+        )
+    }
+
+    /// Whether there is anything for a revert to undo.
+    pub fn can_revert(&self) -> bool {
+        match self.selected_template() {
+            Some(template) => self.differs_from_template(template),
+            None => {
+                let (request, display) = self.blank_request();
+                self.request != request || self.display != display
+            }
+        }
     }
 
     pub fn has_unsaved_changes(&self) -> bool {
@@ -445,7 +550,8 @@ impl App {
                     self.form = DeviceForm::from_device(device);
                     // Connecting is automatic, so the form is only for changes.
                     self.connection_open = false;
-                    return self.connect();
+                    let id = device.id;
+                    return Task::batch([self.connect(), self.load_templates(id)]);
                 }
             }
             Message::StoreOpened(Err(error)) => {
@@ -463,10 +569,12 @@ impl App {
                     self.selected = Some(id);
                     self.confirm_delete = false;
                     self.disconnect();
+                    self.clear_templates();
                     let connect = self.connect();
                     return match self.ready_store() {
                         Some(store) => Task::batch([
                             connect,
+                            self.load_templates(id),
                             Task::future(preferences::save_device(store, id)).discard(),
                         ]),
                         None => connect,
@@ -479,6 +587,7 @@ impl App {
                 self.confirm_delete = false;
                 self.connection_open = true;
                 self.disconnect();
+                self.clear_templates();
             }
             Message::NameChanged(value) => self.edit_form(|form| form.name = value),
             Message::HostChanged(value) => self.edit_form(|form| form.host = value),
@@ -490,7 +599,7 @@ impl App {
             Message::DeviceSaved(Ok(device)) => {
                 let newly_selected = self.selected != Some(device.id);
                 let id = device.id;
-                self.info(format!("Saved \"{}\"", device.name));
+                self.banner = None;
                 self.form = DeviceForm::from_device(&device);
                 self.selected = Some(device.id);
                 match self.devices.iter_mut().find(|known| known.id == device.id) {
@@ -509,12 +618,13 @@ impl App {
             Message::CancelDelete => self.confirm_delete = false,
             Message::DeviceDeleted(Ok(id)) => {
                 if let Some(index) = self.devices.iter().position(|device| device.id == id) {
-                    let removed = self.devices.remove(index);
-                    self.info(format!("Deleted \"{}\"", removed.name));
+                    self.devices.remove(index);
+                    self.banner = None;
                 }
                 if self.selected == Some(id) {
                     self.selected = None;
                     self.form = DeviceForm::default();
+                    self.clear_templates();
                 }
             }
             Message::DeviceDeleted(Err(error)) => self.error(error.to_string()),
@@ -630,6 +740,74 @@ impl App {
                 }
             }
 
+            Message::TemplatesLoaded(device, result) => {
+                // Another device may have been selected meanwhile.
+                if self.selected == Some(device) {
+                    match result {
+                        Ok(templates) => self.templates = templates,
+                        Err(error) => {
+                            self.error(format!("Saved requests are unavailable: {error}"));
+                        }
+                    }
+                }
+            }
+            Message::SelectTemplate(id) => return self.select_template(id),
+            Message::NewRequest => {
+                (self.request, self.display) = self.blank_request();
+                self.template = None;
+                self.template_name = None;
+            }
+            Message::RequestFilterChanged(value) => self.request_filter = value,
+            Message::RevertRequest => {
+                return match self.template {
+                    Some(id) => self.select_template(id),
+                    None => self.update(Message::NewRequest),
+                };
+            }
+            Message::SaveTemplate => {
+                let Some(template) = self.selected_template() else {
+                    return self.open_template_name();
+                };
+                let (id, name) = (template.id, template.name.clone());
+                return self.save_template(Some(id), &name);
+            }
+            Message::SaveTemplateAs => return self.open_template_name(),
+            Message::TemplateNameChanged(value) => {
+                if let Some(name) = &mut self.template_name {
+                    *name = value;
+                }
+            }
+            Message::TemplateNameSubmitted => {
+                if let Some(name) = self.template_name.clone() {
+                    return self.save_template(None, &name);
+                }
+            }
+            Message::TemplateNameDismissed => self.template_name = None,
+            Message::TemplateSaved(Ok(template)) => {
+                if self.selected != Some(template.device_id) {
+                    return Task::none();
+                }
+                self.banner = None;
+                match self.templates.iter_mut().find(|t| t.id == template.id) {
+                    Some(known) => *known = template,
+                    None => {
+                        self.template = Some(template.id);
+                        self.template_name = None;
+                        self.templates.push(template);
+                        self.templates
+                            .sort_by_key(|template| (template.name.to_lowercase(), template.id));
+                        if !self
+                            .filtered_templates()
+                            .any(|t| Some(t.id) == self.template)
+                        {
+                            self.request_filter.clear();
+                        }
+                    }
+                }
+            }
+            // The name field stays open, so a name that is taken can be changed.
+            Message::TemplateSaved(Err(error)) => self.error(error.to_string()),
+
             Message::ToggleConnection => self.connection_open = !self.connection_open,
             Message::ToggleLog => self.log_open = !self.log_open,
             Message::ClearLog => self.log.clear(),
@@ -653,18 +831,8 @@ impl App {
         }
     }
 
-    fn info(&mut self, text: impl Into<String>) {
-        self.banner = Some(Banner {
-            kind: BannerKind::Info,
-            text: text.into(),
-        });
-    }
-
     fn error(&mut self, text: impl Into<String>) {
-        self.banner = Some(Banner {
-            kind: BannerKind::Error,
-            text: text.into(),
-        });
+        self.banner = Some(text.into());
     }
 
     fn edit_form(&mut self, edit: impl FnOnce(&mut DeviceForm)) {
@@ -695,6 +863,74 @@ impl App {
                 saved.map_err(Error::from)
             },
             Message::DeviceSaved,
+        )
+    }
+
+    fn load_templates(&self, device: DeviceId) -> Task<Message> {
+        let Some(store) = self.ready_store() else {
+            return Task::none();
+        };
+        Task::perform(
+            async move { store.templates(device).await.map_err(Error::from) },
+            move |result| Message::TemplatesLoaded(device, result),
+        )
+    }
+
+    /// Forgets the templates of the device that was selected. The request stays
+    /// as it is, now as a new one.
+    fn clear_templates(&mut self) {
+        self.templates.clear();
+        self.template = None;
+        self.template_name = None;
+        self.request_filter.clear();
+    }
+
+    fn select_template(&mut self, id: TemplateId) -> Task<Message> {
+        let Some(template) = self.templates.iter().find(|template| template.id == id) else {
+            return Task::none();
+        };
+        let function = template.function;
+        let format = RegisterFormat::from_id(&template.format).unwrap_or_default();
+        self.request.address = template.address.to_string();
+        self.request.quantity = template.quantity.to_string();
+        self.display.columns = template.columns.to_string();
+        self.display.fit_columns = false;
+        self.template = Some(id);
+        self.template_name = None;
+        // These two have consequences, such as a write ending the polling.
+        Task::batch([
+            self.update(Message::FunctionSelected(function)),
+            self.update(Message::RegisterFormatSelected(format)),
+        ])
+    }
+
+    fn open_template_name(&mut self) -> Task<Message> {
+        self.template_name = Some(String::new());
+        operation::focus(TEMPLATE_NAME_INPUT)
+    }
+
+    /// Stores the request under `name`: over the template `id`, or as a new one.
+    fn save_template(&mut self, id: Option<TemplateId>, name: &str) -> Task<Message> {
+        let (Some(store), Some(device)) = (self.ready_store(), self.selected) else {
+            self.error("Save the device first to keep requests for it");
+            return Task::none();
+        };
+        let draft = match self.template_draft(name) {
+            Ok(draft) => draft,
+            Err(error) => {
+                self.error(error.to_string());
+                return Task::none();
+            }
+        };
+        Task::perform(
+            async move {
+                match id {
+                    Some(id) => store.update_template(id, draft).await,
+                    None => store.create_template(device, draft).await,
+                }
+                .map_err(Error::from)
+            },
+            Message::TemplateSaved,
         )
     }
 

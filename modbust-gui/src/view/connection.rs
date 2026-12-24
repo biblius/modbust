@@ -1,8 +1,10 @@
+use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, row, space, text};
 use iced::{Center, Element, Fill, FillPortion};
 
-use super::{collapsible, field, input, link_pill, style};
+use super::{beside_title, collapsible, field, input, link_pill, pill, style};
 use crate::app::{App, Link, Message, Storage};
+use style::Tone;
 
 pub fn view(app: &App) -> container::Container<'_, Message> {
     let form = &app.form;
@@ -13,21 +15,33 @@ pub fn view(app: &App) -> container::Container<'_, Message> {
         None if form.name.trim().is_empty() => "Unsaved connection",
         None => form.name.trim(),
     };
-    let summary = row![
-        text(format!(
-            "{name} · {}:{} · unit {}",
-            form.host.trim(),
-            form.port.trim(),
-            form.unit_id.trim()
-        ))
-        .size(13)
-        .style(style::muted)
-        .width(Fill),
-        link_pill(&app.link),
-        link_button(app),
+    let mut summary = row![
+        container(
+            beside_title(
+                15.0,
+                format!(
+                    "{name} · {}:{} · unit {}",
+                    form.host.trim(),
+                    form.port.trim(),
+                    form.unit_id.trim()
+                ),
+                13.0,
+            )
+            .wrapping(Wrapping::None)
+            .style(style::muted),
+        )
+        .width(Fill)
+        .clip(true),
     ]
     .spacing(12)
     .align_y(Center);
+    if let Some(interval) = app.polling {
+        summary = summary.push(pill(
+            format!("Polling every {} ms", interval.as_millis()),
+            Tone::Primary,
+        ));
+    }
+    summary = summary.push(link_pill(&app.link)).push(link_button(app));
 
     collapsible(
         "Connection",

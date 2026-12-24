@@ -1,14 +1,113 @@
-use iced::widget::{button, container, pick_list, row, text, toggler};
-use iced::{Bottom, Center, Element, Fill, FillPortion};
+use std::fmt;
+
+use iced::widget::{button, column, container, pick_list, responsive, row, space, text, toggler};
+use iced::{Bottom, Center, Element, Fill, FillPortion, Shrink};
 use modbust_core::function::{FunctionCode, Request};
 
-use super::{card, field, input, style};
-use crate::app::{App, Link, Message};
+use super::icons::{Icon, icon_button};
+use super::{beside_title, field, input, style};
+use crate::app::{App, Link, Message, TEMPLATE_NAME_INPUT};
 
 /// Wide enough for the longest label ("Reading…") so the row never reflows.
 const SEND_BUTTON_WIDTH: f32 = 100.0;
 
+/// The least width at which the function fits with its address range.
+const ADDRESS_RANGE_WIDTH: f32 = 970.0;
+
+/// A function in the menu, which leaves the address range out when space is short.
+#[derive(Clone, PartialEq)]
+struct FunctionChoice {
+    function: FunctionCode,
+    range: bool,
+}
+
+impl fmt::Display for FunctionChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let function = self.function;
+        if self.range {
+            write!(f, "{function}")
+        } else {
+            write!(f, "0x{:02X} {}", function.code(), function.name())
+        }
+    }
+}
+
 pub fn view(app: &App) -> container::Container<'_, Message> {
+    let request = app.request();
+    let summary = match &request {
+        Ok(Request::WriteSingleCoil(write)) => text(format!(
+            "Set coil {} to {} · PDU {}",
+            write.address(),
+            if write.value() { "ON" } else { "OFF" },
+            modbust_core::function::format_pdu(&write.pdu())
+        ))
+        .size(12)
+        .style(style::muted),
+        Ok(Request::WriteSingleRegister(write)) => text(format!(
+            "Set register {} to {} · PDU {}",
+            write.address(),
+            write.value(),
+            modbust_core::function::format_pdu(&write.pdu())
+        ))
+        .size(12)
+        .style(style::muted),
+        Ok(Request::WriteMultipleCoils(write)) => text(format!(
+            "Set coils {}–{} · {} ON · PDU {}",
+            write.start(),
+            write.end(),
+            write.count_on(),
+            super::format::pdu_preview(&write.pdu())
+        ))
+        .size(12)
+        .style(style::muted),
+        Ok(Request::ReadWriteMultipleRegisters(request)) => text(format!(
+            "Set registers {}–{}, then read {}–{} · PDU {}",
+            request.write_start(),
+            request.write_end(),
+            request.read_start(),
+            request.read_end(),
+            super::format::pdu_preview(&request.pdu())
+        ))
+        .size(12)
+        .style(style::muted),
+        Ok(Request::WriteMultipleRegisters(write)) => text(format!(
+            "Set registers {}–{} · PDU {}",
+            write.start(),
+            write.end(),
+            super::format::pdu_preview(&write.pdu())
+        ))
+        .size(12)
+        .style(style::muted),
+        Ok(request) => text(format!(
+            "{} {}–{} · PDU {}",
+            request.function().table(),
+            request.start(),
+            request.end(),
+            modbust_core::function::format_pdu(&request.pdu())
+        ))
+        .size(12)
+        .style(style::muted),
+        Err(error) => text(error.to_string())
+            .size(12)
+            .style(iced::widget::text::danger),
+    };
+
+    container(
+        column![
+            heading(app),
+            responsive(move |size| controls(app, size.width)).height(Shrink),
+            summary,
+        ]
+        .spacing(12),
+    )
+    .padding([8, 16])
+    .width(Fill)
+    .style(style::card)
+}
+
+/// The function, its parameters and the button to send it. The function is
+/// listed without its address range when `width` is too small for it.
+fn controls(app: &App, width: f32) -> Element<'_, Message> {
     let form = &app.request;
     let request = app.request();
     let writes = form.function.is_write();
@@ -27,12 +126,20 @@ pub fn view(app: &App) -> container::Container<'_, Message> {
         Link::Connecting { .. } | Link::Connected { .. } => true,
     };
 
+    let choice = |function| FunctionChoice {
+        function,
+        range: width >= ADDRESS_RANGE_WIDTH,
+    };
     let function = field(
         "Function",
         pick_list(
-            FunctionCode::ALL,
-            Some(form.function),
-            Message::FunctionSelected,
+            FunctionCode::ALL
+                .iter()
+                .copied()
+                .map(choice)
+                .collect::<Vec<_>>(),
+            Some(choice(form.function)),
+            |choice| Message::FunctionSelected(choice.function),
         )
         .width(Fill)
         .padding([7, 10])
@@ -96,7 +203,7 @@ pub fn view(app: &App) -> container::Container<'_, Message> {
         )
     };
 
-    let controls = if read_write {
+    let (function_share, mut fields) = if read_write {
         let write_address = field(
             "Write address",
             input(
@@ -115,28 +222,34 @@ pub fn view(app: &App) -> container::Container<'_, Message> {
                 form.write_quantity().is_ok(),
             ),
         );
-        row![
-            container(function).width(FillPortion(7)),
-            container(address).width(FillPortion(2)),
-            container(quantity()).width(FillPortion(2)),
-            container(write_address).width(FillPortion(2)),
-            container(write_quantity).width(FillPortion(2)),
-            send,
-        ]
+        (
+            7,
+            vec![
+                container(address).width(FillPortion(2)).into(),
+                container(quantity()).width(FillPortion(2)).into(),
+                container(write_address).width(FillPortion(2)).into(),
+                container(write_quantity).width(FillPortion(2)).into(),
+                send.into(),
+            ],
+        )
     } else if block {
-        row![
-            container(function).width(FillPortion(6)),
-            container(address).width(FillPortion(2)),
-            container(quantity()).width(FillPortion(2)),
-            send,
-        ]
+        (
+            6,
+            vec![
+                container(address).width(FillPortion(2)).into(),
+                container(quantity()).width(FillPortion(2)).into(),
+                send.into(),
+            ],
+        )
     } else if writes {
-        row![
-            container(function).width(FillPortion(6)),
-            container(address).width(FillPortion(2)),
-            container(write_value(app)).width(FillPortion(2)),
-            send,
-        ]
+        (
+            6,
+            vec![
+                container(address).width(FillPortion(2)).into(),
+                container(write_value(app)).width(FillPortion(2)).into(),
+                send.into(),
+            ],
+        )
     } else {
         let poll_interval = field(
             "Poll interval (ms)",
@@ -155,77 +268,99 @@ pub fn view(app: &App) -> container::Container<'_, Message> {
                 (reachable && request.is_ok() && form.poll_interval().is_ok())
                     .then_some(Message::TogglePolling),
             );
-        row![
-            container(function).width(FillPortion(6)),
-            container(address).width(FillPortion(2)),
-            container(quantity()).width(FillPortion(2)),
-            send,
-            container(poll_toggle).padding([7, 8]),
-            container(poll_interval).width(FillPortion(2)),
-        ]
-    }
-    .spacing(12)
-    .align_y(Bottom);
-
-    let summary = match &request {
-        Ok(Request::WriteSingleCoil(write)) => text(format!(
-            "Set coil {} to {} · PDU {}",
-            write.address(),
-            if write.value() { "ON" } else { "OFF" },
-            modbust_core::function::format_pdu(&write.pdu())
-        ))
-        .size(12)
-        .style(style::muted),
-        Ok(Request::WriteSingleRegister(write)) => text(format!(
-            "Set register {} to {} · PDU {}",
-            write.address(),
-            write.value(),
-            modbust_core::function::format_pdu(&write.pdu())
-        ))
-        .size(12)
-        .style(style::muted),
-        Ok(Request::WriteMultipleCoils(write)) => text(format!(
-            "Set coils {}–{} · {} ON · PDU {}",
-            write.start(),
-            write.end(),
-            write.count_on(),
-            super::format::pdu_preview(&write.pdu())
-        ))
-        .size(12)
-        .style(style::muted),
-        Ok(Request::ReadWriteMultipleRegisters(request)) => text(format!(
-            "Set registers {}–{}, then read {}–{} · PDU {}",
-            request.write_start(),
-            request.write_end(),
-            request.read_start(),
-            request.read_end(),
-            super::format::pdu_preview(&request.pdu())
-        ))
-        .size(12)
-        .style(style::muted),
-        Ok(Request::WriteMultipleRegisters(write)) => text(format!(
-            "Set registers {}–{} · PDU {}",
-            write.start(),
-            write.end(),
-            super::format::pdu_preview(&write.pdu())
-        ))
-        .size(12)
-        .style(style::muted),
-        Ok(request) => text(format!(
-            "{} {}–{} · PDU {}",
-            request.function().table(),
-            request.start(),
-            request.end(),
-            modbust_core::function::format_pdu(&request.pdu())
-        ))
-        .size(12)
-        .style(style::muted),
-        Err(error) => text(error.to_string())
-            .size(12)
-            .style(iced::widget::text::danger),
+        (
+            6,
+            vec![
+                container(address).width(FillPortion(2)).into(),
+                container(quantity()).width(FillPortion(2)).into(),
+                send.into(),
+                container(poll_toggle).padding([7, 8]).into(),
+                container(poll_interval).width(FillPortion(3)).into(),
+            ],
+        )
     };
 
-    card("Request", Some(summary.into()), controls)
+    fields.insert(
+        0,
+        container(function)
+            .width(FillPortion(function_share))
+            .into(),
+    );
+    row(fields).spacing(12).align_y(Bottom).into()
+}
+
+/// Title, the template the request came from, and the controls to save it.
+fn heading(app: &App) -> Element<'_, Message> {
+    let selected = app.selected_template();
+    let modified = app.is_modified();
+
+    let mut heading = row![
+        text("Request").size(15).font(style::BOLD),
+        beside_title(15.0, app.request_name(), 14.0).style(style::muted),
+    ]
+    .spacing(12)
+    .align_y(Center)
+    .height(34);
+    if modified {
+        heading =
+            heading.push(beside_title(15.0, "Modified", 12.0).style(iced::widget::text::warning));
+    }
+    heading = heading.push(space::horizontal());
+
+    // Templates belong to a saved device and hold only valid parameters.
+    let can_save = app.selected.is_some() && app.template_draft("").is_ok();
+    match &app.template_name {
+        Some(typed) => {
+            let submit =
+                (can_save && !typed.trim().is_empty()).then_some(Message::TemplateNameSubmitted);
+            heading
+                .push(
+                    input(
+                        "Request name",
+                        typed,
+                        Some(Message::TemplateNameChanged),
+                        true,
+                    )
+                    .id(TEMPLATE_NAME_INPUT)
+                    .on_submit_maybe(submit.clone())
+                    .padding([5, 10])
+                    .width(220),
+                )
+                .push(icon_button("save-template", Icon::Save, "Save", submit))
+                .push(
+                    button(text("Cancel").size(14))
+                        .padding([5, 14])
+                        .style(button::text)
+                        .on_press(Message::TemplateNameDismissed),
+                )
+        }
+        None => heading
+            .push(icon_button(
+                "new-request",
+                Icon::New,
+                "New request",
+                Some(Message::NewRequest),
+            ))
+            .push(icon_button(
+                "revert-request",
+                Icon::Revert,
+                "Revert changes",
+                app.can_revert().then_some(Message::RevertRequest),
+            ))
+            .push(icon_button(
+                "save-template",
+                Icon::Save,
+                "Save",
+                (can_save && (selected.is_none() || modified)).then_some(Message::SaveTemplate),
+            ))
+            .push(icon_button(
+                "save-template-as",
+                Icon::SaveAs,
+                "Save as",
+                can_save.then_some(Message::SaveTemplateAs),
+            )),
+    }
+    .into()
 }
 
 /// What a write sets: ON or OFF for a coil, a number for a register.

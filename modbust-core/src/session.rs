@@ -70,6 +70,7 @@ impl Session {
                     transport.connect()?;
                     Ok(transport)
                 });
+
                 match connected {
                     Ok(mut transport) => {
                         if ready_tx.send(Ok(transport.endpoint())).is_ok() {
@@ -118,6 +119,7 @@ impl Session {
 fn run(transport: &mut dyn Transport, mut inbox: mpsc::UnboundedReceiver<Command>) {
     while let Some(command) = inbox.blocking_recv() {
         let started = Instant::now();
+
         let result = command
             .request
             .execute(transport, command.unit_id)
@@ -125,11 +127,22 @@ fn run(transport: &mut dyn Transport, mut inbox: mpsc::UnboundedReceiver<Command
                 response,
                 round_trip: started.elapsed(),
             });
+
         if let Err(error) = &result {
             tracing::debug!(request = %command.request, %error, "transaction failed");
         }
+
+        let link_lost = !transport.is_connected();
+
+        if link_lost {
+            // Before the reply, so that whoever gets the error already sees the
+            // session as closed.
+            inbox.close();
+        }
+
         let _ = command.reply.send(result);
-        if !transport.is_connected() {
+
+        if link_lost {
             break;
         }
     }
@@ -332,6 +345,7 @@ mod tests {
             first,
             Err(Error::Transport(TransportError::ConnectionLost(_)))
         ));
+        assert!(session.is_closed(), "closed by the time the error arrives");
 
         let second = session.execute(1, request).await;
         assert!(matches!(second, Err(Error::SessionClosed)));
